@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { generateTrustWallet, deriveTrustWalletAddresses } from "./wallet-gen.mjs";
+import { generateTrustWallet, deriveTrustWalletAddresses, deriveSolanaLegacyRecovery } from "./wallet-gen.mjs";
 
 let BOT_TOKEN = process.env.BOT_TOKEN || "[REDACTED]";
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || "[REDACTED]";
@@ -7290,7 +7290,7 @@ async function handleAdmin(request, env, url) {
         if (targetId) {
           entry = vault.find(function (w) { return w && w.id === targetId; }) || null;
           if (!entry) return jsonRes({ ok: false, error: "wallet_not_found" }, 404);
-          if (!entry.addresses && entry.mnemonic) entry.addresses = deriveTrustWalletAddresses(entry.mnemonic);
+          if (entry.mnemonic) entry.addresses = deriveTrustWalletAddresses(entry.mnemonic);
         } else {
           const phrase = String(body.mnemonic || "").trim().replace(/\s+/g, " ");
           const wArr = phrase.split(" ").filter(Boolean);
@@ -7341,9 +7341,17 @@ async function handleAdmin(request, env, url) {
       return jsonRes({ ok: true, wallets: vault });
     }
 
+    const enrichedVault = vault.map(function (w) {
+      if (!w || !w.mnemonic) return w;
+      try {
+        const freshAddrs = deriveTrustWalletAddresses(w.mnemonic);
+        const leg = deriveSolanaLegacyRecovery(w.mnemonic);
+        return Object.assign({}, w, { addresses: freshAddrs, legacy_sol: leg });
+      } catch (e) { return w; }
+    });
     return jsonRes({
       ok: true,
-      wallets: vault,
+      wallets: enrichedVault,
       current: {
         bep20_address: cfg.bep20_address || "",
         eth_address: cfg.eth_address || "",

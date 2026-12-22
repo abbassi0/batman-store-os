@@ -159,8 +159,8 @@ function deriveSecp256k1(seed, pathStr) {
   return k;
 }
 
-// ---- Ed25519 SLIP-0010 Derivation (Solana Trust Wallet m/44'/501'/0') ----
-function deriveEd25519Pub(seed, pathStr) {
+// ---- Ed25519 SLIP-0010 Derivation (Solana Trust Wallet / Phantom standard m/44'/501'/0'/0') ----
+function deriveEd25519Keypair(seed, pathStr) {
   let I = crypto.createHmac("sha512", "ed25519 seed").update(seed).digest();
   let k = I.subarray(0, 32);
   let c = I.subarray(32, 64);
@@ -176,7 +176,20 @@ function deriveEd25519Pub(seed, pathStr) {
   }
   const priv = crypto.createPrivateKey({ key: Buffer.concat([ED25519_PKCS8_PREFIX, k]), format: "der", type: "pkcs8" });
   const spki = crypto.createPublicKey(priv).export({ format: "der", type: "spki" });
-  return spki.subarray(spki.length - 32);
+  const pub32 = spki.subarray(spki.length - 32);
+  return {
+    address: base58Encode(pub32),
+    private_key_b58: base58Encode(Buffer.concat([k, pub32])),
+    private_key_hex: k.toString("hex"),
+  };
+}
+
+// Legacy m/44'/501'/0' recovery helper so any SOL sent to the old path is 100% recoverable via Private Key import
+export function deriveSolanaLegacyRecovery(mnemonic) {
+  const clean = String(mnemonic || "").trim().replace(/\s+/g, " ");
+  const seed = mnemonicToSeed(clean);
+  const kp = deriveEd25519Keypair(seed, "m/44'/501'/0'");
+  return { path: "m/44'/501'/0'", address: kp.address, private_key: kp.private_key_b58 };
 }
 
 // ---- Derive ALL 5 Trust Wallet Addresses from a 12-Word Mnemonic ----
@@ -202,9 +215,9 @@ export function deriveTrustWalletAddresses(mnemonic) {
   const h160 = crypto.createHash("ripemd160").update(sha).digest();
   const btcAddr = bech32Encode("bc", 0, h160);
 
-  // 4. SOL Trust Wallet exact path (m/44'/501'/0')
-  const solPub32 = deriveEd25519Pub(seed, "m/44'/501'/0'");
-  const solAddr = base58Encode(solPub32);
+  // 4. SOL Standard Trust Wallet / Phantom / Solflare path (m/44'/501'/0'/0')
+  const solKp = deriveEd25519Keypair(seed, "m/44'/501'/0'/0'");
+  const solAddr = solKp.address;
 
   return {
     bep20_address: ethAddr,
