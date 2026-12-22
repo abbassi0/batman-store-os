@@ -999,6 +999,141 @@ async function gbOpenBox(kv, chatId, uid, mid, cbId) {
   });
 }
 
+// ---------- Smart FAQ Auto-Responder Before Human Support (5 Languages) ----------
+function defaultFaqItems() {
+  return [
+    {
+      id: "f1",
+      q: {
+        ar: "⚡ كيفاش نفعّل الاشتراك بعد الشراء؟",
+        en: "⚡ How do I activate my subscription after buying?",
+        fr: "⚡ Comment activer mon abonnement après l'achat ?",
+        ru: "⚡ Как активировать подписку после покупки?",
+        hi: "⚡ खरीदने के बाद सब्सक्रिप्शन कैसे एक्टिवेट करें?"
+      },
+      a: {
+        ar: "✅ مباشرة بعد الشراء، المنتجات الفورية تصلك في الدردشة في نفس الثانية.\nأما الطلبات اليدوية (مثل التفعيل على إيميلك) فيتم تنفيذها خلال دقائق قليلة — فقط أرسل إيميلك عند الطلب واتبع التعليمات.",
+        en: "✅ Instant products are delivered automatically in chat within seconds.\nManual activations (on your own email) are completed within a few minutes — just follow the instructions sent after checkout.",
+        fr: "✅ Les produits instantanés sont livrés automatiquement en quelques secondes.\nLes activations manuelles prennent quelques minutes — suivez simplement les instructions reçues.",
+        ru: "✅ Мгновенные товары приходят в чат за секунды.\nРучная активация занимает несколько минут — просто следуйте инструкциям после заказа.",
+        hi: "✅ इंस्टेंट उत्पाद कुछ ही सेकंड में चैट में मिल जाते हैं।\nमैनुअल एक्टिवेशन में कुछ मिनट लगते हैं — ऑर्डर के बाद दिए गए निर्देशों का पालन करें।"
+      }
+    },
+    {
+      id: "f2",
+      q: {
+        ar: "🛡️ واش كاين ضمان على المنتجات؟",
+        en: "🛡️ Do products come with a warranty?",
+        fr: "🛡️ Les produits ont-ils une garantie ?",
+        ru: "🛡️ Есть ли гарантия на товары?",
+        hi: "🛡️ क्या सभी उत्पादों पर वारंटी है?"
+      },
+      a: {
+        ar: "🛡️ نعم! جميع منتجاتنا واشتراكاتنا مضمونة طوال مدة الاشتراك كاملة.\nفي حال واجهت أي مشكلة، تواصل معنا مع رقم الطلب وسنقوم بالتعويض أو الحل فوراً.",
+        en: "🛡️ Yes! All our subscriptions include a full-duration warranty.\nIf you ever face an issue, contact us with your Order ID and we will fix or replace it promptly.",
+        fr: "🛡️ Oui ! Tous nos abonnements incluent une garantie sur toute la durée.\nEn cas de souci, contactez-nous avec votre numéro de commande pour un remplacement rapide.",
+        ru: "🛡️ Да! На все подписки действует гарантия на весь срок.\nПри любой проблеме напишите нам номер заказа — мы быстро всё решим.",
+        hi: "🛡️ हाँ! हमारे सभी सब्सक्रिप्शन पर पूरी अवधि की वारंटी मिलती है।\nकिसी भी समस्या के लिए अपना ऑर्डर नंबर भेजकर हमसे संपर्क करें।"
+      }
+    },
+    {
+      id: "f3",
+      q: {
+        ar: "💳 كيفاش نشحن رصيدي فالبوت؟",
+        en: "💳 How do I top up my wallet balance?",
+        fr: "💳 Comment recharger mon solde ?",
+        ru: "💳 Как пополнить баланс?",
+        hi: "💳 मैं अपना वॉलेट बैलेंस कैसे रिचार्ज करूँ?"
+      },
+      a: {
+        ar: "💳 اضغط على زر <b>➕ شحن الرصيد</b> من القائمة الرئيسية، اختر الشبكة المناسبة (USDT BEP20 / SOL / TRX / BTC...)، أرسل المبلغ ثم اضغط <b>✅ إرسال إثبات الدفع</b> وأدخل المبلغ والـ TxID أو صورة الوصل ليتم شحن رصيدك بسرعة!",
+        en: "💳 Tap <b>➕ Top Up</b> from the main menu, pick your preferred crypto network, send the payment, then tap <b>✅ Submit a top-up</b> and enter your amount + TxID / screenshot.",
+        fr: "💳 Appuyez sur <b>➕ Recharger</b>, choisissez votre réseau crypto, envoyez le paiement puis envoyez le montant + TxID ou capture d'écran.",
+        ru: "💳 Нажмите <b>➕ Пополнить</b> в главном меню, выберите сеть, отправьте перевод и отправьте сумму + TxID или скриншот.",
+        hi: "💳 मुख्य मेनू से <b>➕ Top Up</b> दबाएँ, नेटवर्क चुनें, पेमेंट भेजें और अमाउंट + TxID या स्क्रीनशॉट सबमिट करें।"
+      }
+    },
+    {
+      id: "f4",
+      q: {
+        ar: "⏳ شحال كياخد قبول الشحن أو التسليم؟",
+        en: "⏳ How fast are top-ups & deliveries processed?",
+        fr: "⏳ Combien de temps prend la validation ?",
+        ru: "⏳ Как быстро подтверждается пополнение и доставка?",
+        hi: "⏳ रिचार्ज और डिलीवरी में कितना समय लगता है?"
+      },
+      a: {
+        ar: "⚡ التسليم الفوري: <b>أقل من ثانية واحدة</b>.\n💳 مراجعة الشحن والطلبات اليدوية: غالباً خلال <b>1 إلى 10 دقائق</b>. نعمل يومياً لخدمتك بأسرع وقت!",
+        en: "⚡ Instant stock: <b>less than 1 second</b>.\n💳 Top-up verification & manual orders: usually <b>1–10 minutes</b>.",
+        fr: "⚡ Stock instantané : <b>moins d'1 seconde</b>.\n💳 Vérification recharge & commandes manuelles : généralement <b>1 à 10 minutes</b>.",
+        ru: "⚡ Мгновенные товары: <b>менее 1 секунды</b>.\n💳 Проверка пополнения и ручные заказы: обычно <b>1–10 минут</b>.",
+        hi: "⚡ इंस्टेंट स्टॉक: <b>1 सेकंड से कम</b>।\n💳 टॉप-अप और मैनुअल ऑर्डर: आमतौर पर <b>1–10 मिनट</b>।"
+      }
+    }
+  ];
+}
+function faqCfg(cfg) {
+  const f = (cfg && cfg.faq) || null;
+  if (!f) return { on: true, items: defaultFaqItems() };
+  const items = Array.isArray(f.items) ? f.items.map(function (it, idx) {
+    const q = typeof it.q === "object" && it.q ? it.q : { ar: String(it.q || ""), en: String(it.q || "") };
+    const a = typeof it.a === "object" && it.a ? it.a : { ar: String(it.a || ""), en: String(it.a || "") };
+    return { id: String(it.id || ("f" + (idx + 1))).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 20) || ("f" + (idx + 1)), q: q, a: a };
+  }).filter(function (it) { return Object.values(it.q).some(function (v) { return String(v || "").trim().length > 0; }); }).slice(0, 15) : [];
+  return { on: f.on !== false, items: items };
+}
+function faqPickLang(obj, lang) {
+  if (!obj || typeof obj !== "object") return String(obj || "");
+  return String(obj[lang] || obj.en || obj.ar || obj.fr || obj.ru || obj.hi || "").trim();
+}
+async function faqSendMenu(kv, chatId, uid, mid) {
+  const cfg = await getConfig(kv);
+  const f = faqCfg(cfg);
+  if (!f.on || !f.items.length) {
+    await kv.put("state:" + uid, JSON.stringify({ step: "support" }));
+    return editOrSend(chatId, mid, tx("support.prompt"), { reply_markup: kb([[btn(tx("btn.cancel"), "cancel")]]) });
+  }
+  const lang = await langOf(uid);
+  const T = {
+    ar: { title: "🤖 <b>المساعد الذكي والأسئلة الشائعة</b>\n\nاختر سؤالك للحصول على إجابة فورية، أو اضغط بالأسفل للتحدث مع فريق الدعم مباشرة:", human: "💬 التحدث مع الدعم البشري مباشرة", back: "◀️ القائمة الرئيسية" },
+    fr: { title: "🤖 <b>Aide Instantanée (FAQ)</b>\n\nChoisissez une question pour une réponse immédiate, ou contactez notre support humain ci-dessous :", human: "💬 Parler au support humain", back: "◀️ Menu principal" },
+    ru: { title: "🤖 <b>Быстрая помощь (FAQ)</b>\n\nВыберите вопрос для мгновенного ответа или напишите оператору ниже:", human: "💬 Написать в поддержку", back: "◀️ Главное меню" },
+    hi: { title: "🤖 <b>स्मार्ट सहायता (FAQ)</b>\n\nतुरंत उत्तर पाने के लिए प्रश्न चुनें, या नीचे सपोर्ट टीम से बात करें:", human: "💬 सपोर्ट टीम से बात करें", back: "◀️ मुख्य मेनू" },
+    en: { title: "🤖 <b>Instant Help & FAQ</b>\n\nTap a question for an instant answer, or tap below to message human support:", human: "💬 Message Human Support", back: "◀️ Main Menu" }
+  }[lang] || { title: "🤖 <b>Instant Help & FAQ</b>\n\nTap a question for an instant answer, or message support below:", human: "💬 Message Human Support", back: "◀️ Main Menu" };
+
+  const rows = f.items.map(function (it) {
+    return [btn(faqPickLang(it.q, lang).slice(0, 60), "faq:" + it.id, "")];
+  });
+  rows.push([btn(T.human, "support_human", "primary")]);
+  rows.push([btn(T.back, "menu")]);
+  return editOrSend(chatId, mid, T.title, { _nt: 1, reply_markup: kb(rows) });
+}
+async function faqSendAnswer(kv, chatId, uid, mid, fid) {
+  const cfg = await getConfig(kv);
+  const f = faqCfg(cfg);
+  const item = f.items.find(function (x) { return x.id === fid; });
+  if (!item) return faqSendMenu(kv, chatId, uid, mid);
+  const lang = await langOf(uid);
+  const T = {
+    ar: { shop: "🛍 تصفح المنتجات", topup: "➕ شحن الرصيد", human: "💬 مازلت أحتاج الدعم البشري", back: "◀️ كل الأسئلة الشائعة" },
+    fr: { shop: "🛍 Boutique", topup: "➕ Recharger", human: "💬 Contacter le support", back: "◀️ Toutes les questions" },
+    ru: { shop: "🛍 Товары", topup: "➕ Пополнить", human: "💬 Написать в поддержку", back: "◀️ Все вопросы" },
+    hi: { shop: "🛍 उत्पाद देखें", topup: "➕ रिचार्ज", human: "💬 सपोर्ट से बात करें", back: "◀️ सभी प्रश्न" },
+    en: { shop: "🛍 Browse Products", topup: "➕ Top Up", human: "💬 Still Need Human Support", back: "◀️ All FAQs" }
+  }[lang] || { shop: "🛍 Products", topup: "➕ Top Up", human: "💬 Human Support", back: "◀️ All FAQs" };
+  const qTxt = esc(faqPickLang(item.q, lang));
+  const aTxt = faqPickLang(item.a, lang);
+  return editOrSend(chatId, mid, "<b>" + qTxt + "</b>\n\n" + aTxt, {
+    _nt: 1,
+    reply_markup: kb([
+      [btn(T.shop, "catalog", "success"), btn(T.topup, "topup", "primary")],
+      [btn(T.human, "support_human", "")],
+      [btn(T.back, "support", "")]
+    ])
+  });
+}
+
 // ---------- Buyer UI ----------
 function mainMenu() {
   const rows = [
@@ -2849,6 +2984,14 @@ async function handleCallback(update, kv) {
     return editOrSend(chatId, mid, tt, { reply_markup: kb([[btn(tx("btn.main_menu"), "menu")]]) });
   }
   if (data === "support") {
+    await answerCb(cb.id);
+    return faqSendMenu(kv, chatId, uid, mid);
+  }
+  if (data.startsWith("faq:")) {
+    await answerCb(cb.id);
+    return faqSendAnswer(kv, chatId, uid, mid, data.slice(4));
+  }
+  if (data === "support_human") {
     await answerCb(cb.id);
     await kv.put("state:" + uid, JSON.stringify({ step: "support" }));
     return editOrSend(chatId, mid, tx("support.prompt"), { reply_markup: kb([[btn(tx("btn.cancel"), "cancel")]]) });
@@ -7811,6 +7954,37 @@ async function handleAdmin(request, env, url) {
     const g = gbCfg(cfg);
     const stats = await jget(kv, "gb:stats", { opens: 0, total_given_cents: 0 });
     return jsonRes({ ok: true, giftbox: g, stats: stats });
+  }
+
+  // Smart FAQ Auto-Responder Admin API (ON/OFF + 5-language Q&A items)
+  if (path === "/admin/api/faq") {
+    const mode = String(body.mode || "get");
+    const cfg = await getConfig(kv);
+    if (mode === "save") {
+      const rawItems = Array.isArray(body.items) ? body.items : [];
+      const cleanItems = rawItems.map(function (it, idx) {
+        const cleanMap = function (m) {
+          const out = {};
+          for (const l of ["ar", "en", "fr", "ru", "hi"]) {
+            const v = m && typeof m === "object" ? String(m[l] || "").trim().slice(0, 1200) : (l === "ar" ? String(m || "").trim().slice(0, 1200) : "");
+            if (v) out[l] = v;
+          }
+          return out;
+        };
+        return {
+          id: String((it && it.id) || ("f" + (idx + 1))).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 20) || ("f" + (idx + 1)),
+          q: cleanMap(it && it.q),
+          a: cleanMap(it && it.a)
+        };
+      }).filter(function (it) { return Object.keys(it.q).length > 0 && Object.keys(it.a).length > 0; }).slice(0, 15);
+      cfg.faq = {
+        on: body.on === true || body.on === 1 || body.on === "1",
+        items: cleanItems
+      };
+      await kv.put("config", JSON.stringify(cfg));
+      await logEvent(kv, "Smart FAQ updated: " + (cfg.faq.on ? "ON" : "OFF") + " (" + cleanItems.length + " items)");
+    }
+    return jsonRes({ ok: true, faq: faqCfg(cfg) });
   }
 
   return jsonRes({ ok: false, error: "notfound" }, 404);
