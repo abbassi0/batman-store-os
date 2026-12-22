@@ -1,0 +1,220 @@
+import fs from "node:fs";
+import path from "node:path";
+import http from "node:http";
+import { fileURLToPath } from "node:url";
+import { createLocalD1 } from "./sqlite-d1.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+// 1. Load .env cleanly before importing worker.mjs
+function loadEnvFile(envFile) {
+  if (!fs.existsSync(envFile)) return;
+  const lines = fs.readFileSync(envFile, "utf8").split(/\r?\n/);
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    let val = line.slice(eq + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1);
+    }
+    if (process.env[key] === undefined) process.env[key] = val;
+  }
+}
+
+loadEnvFile(path.join(__dirname, ".env"));
+
+const PORT = parseInt(process.env.PORT || "8787", 10);
+const HOST = process.env.HOST || (process.env.RENDER ? "0.0.0.0" : "127.0.0.1");
+const DB_PATH = process.env.DB_PATH || path.join(__dirname, "data", "store.sqlite");
+const CRON_INTERVAL_MS = Math.max(15000, parseInt(process.env.CRON_INTERVAL_MS || "60000", 10));
+
+// Auto-pick Render's public HTTPS URL if PUBLIC_URL isn't explicitly set
+if (!process.env.PUBLIC_URL && process.env.RENDER_EXTERNAL_URL) {
+  process.env.PUBLIC_URL = process.env.RENDER_EXTERNAL_URL;
+}
+
+// Validate critical env vars (warn clearly if placeholders)
+if (!process.env.BOT_TOKEN || process.env.BOT_TOKEN === "[REDACTED]") {
+  console.warn("[WARN] BOT_TOKEN is not set in .env yet! Telegram API calls will fail until you set BOT_TOKEN.");
+}
+if (!process.env.WEBHOOK_SECRET || process.env.WEBHOOK_SECRET === "[REDACTED]") {
+  console.warn("[WARN] WEBHOOK_SECRET is not set in .env yet!");
+}
+
+// 2. Dynamic import worker AFTER .env is loaded so top-level constants pick up env vars
+const { default: worker } = await import("./worker.mjs");
+const storeDb = await createLocalD1(DB_PATH);
+
+const env = {
+  STORE_DB: storeDb,
+  ADMIN_PASSWORD_HASH: process.env.ADMIN_PASSWORD_HASH || "",
+  CF_TOKEN: process.env.CF_TOKEN || "",
+};
+
+// Auto-seed owner admin ID on fresh SQLite DB if OWNER_ADMIN_ID is configured
+if (process.env.OWNER_ADMIN_ID && /^\d+$/.test(process.env.OWNER_ADMIN_ID.trim())) {
+  try {
+    await storeDb.prepare("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT, exp INTEGER)").run();
+    const existingAdm = await storeDb.prepare("SELECT value FROM kv WHERE key = ?1").bind("admin").first();
+    if (!existingAdm || !existingAdm.value) {
+      await storeDb
+        .prepare("INSERT INTO kv (key, value, exp) VALUES (?1, ?2, NULL) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+        .bind("admin", process.env.OWNER_ADMIN_ID.trim())
+        .run();
+      console.log("[Gemini Store VPS] Initialized owner admin ID in SQLite.");
+    }
+  } catch (e) {
+    console.warn("[Gemini Store VPS] Admin seed warning:", e && e.message ? e.message : e);
+  }
+}
+
+function readRawBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
+}
+
+// 3. HTTP Server bridging Node http <-> Cloudflare Worker fetch()
+const server = http.createServer(async (req, res) => {
+  try {
+    const proto = req.headers["x-forwarded-proto"] || "http";
+    const host = req.headers["x-forwarded-host"] || req.headers.host || `${HOST}:${PORT}`;
+    const fullUrl = `${proto}://${host}${req.url || "/"}`;
+
+    const headers = new Headers();
+    for (const [k, v] of Object.entries(req.headers)) {
+      if (v === undefined) continue;
+      if (Array.isArray(v)) {
+        for (const item of v) headers.append(k, item);
+      } else {
+        headers.set(k, v);
+      }
+    }
+
+    const method = (req.method || "GET").toUpperCase();
+    const hasBody = method !== "GET" && method !== "HEAD";
+    const rawBody = hasBody ? await readRawBody(req) : undefined;
+
+    const webReq = new Request(fullUrl, {
+      method,
+      headers,
+      body: hasBody && rawBody && rawBody.length > 0 ? rawBody : undefined,
+    });
+
+    const waitPromises = [];
+    const ctx = {
+      waitUntil(p) {
+        waitPromises.push(Promise.resolve(p).catch((e) => console.error("[waitUntil]", e && e.message ? e.message : e)));
+      },
+      passThroughOnException() {},
+    };
+
+    const webRes = await worker.fetch(webReq, env, ctx);
+    res.statusCode = webRes.status || 200;
+    webRes.headers.forEach((val, key) => {
+      // Avoid hop-by-hop transfer-encoding mismatch
+      if (key.toLowerCase() === "transfer-encoding") return;
+      res.setHeader(key, val);
+    });
+
+    const ab = await webRes.arrayBuffer();
+    res.end(Buffer.from(ab));
+  } catch (err) {
+    console.error("[HTTP Error]", err && err.stack ? err.stack : err);
+    if (!res.headersSent) {
+      res.statusCode = 500;
+      res.setHeader("content-type", "text/plain; charset=utf-8");
+      res.end("internal server error");
+    }
+  }
+});
+
+// 4. Built-in Cron Scheduler (replaces Cloudflare Workers Cron Triggers)
+let cronRunning = false;
+async function runScheduledTick() {
+  if (cronRunning || typeof worker.scheduled !== "function") return;
+  cronRunning = true;
+  try {
+    const waitPromises = [];
+    const ctx = {
+      waitUntil(p) {
+        waitPromises.push(Promise.resolve(p));
+      },
+    };
+    await worker.scheduled({ scheduledTime: Date.now(), cron: "* * * * *" }, env, ctx);
+    if (waitPromises.length) await Promise.allSettled(waitPromises);
+  } catch (err) {
+    console.error("[Cron Error]", err && err.message ? err.message : err);
+  } finally {
+    cronRunning = false;
+  }
+}
+
+server.listen(PORT, HOST, () => {
+  console.log(`[Gemini Store VPS] Listening on http://${HOST}:${PORT}`);
+  console.log(`[Gemini Store VPS] SQLite engine: ${storeDb.__engine} -> ${DB_PATH}`);
+  console.log(`[Gemini Store VPS] Admin Mini App URL: ${process.env.ADMIN_URL || (process.env.PUBLIC_URL ? process.env.PUBLIC_URL.replace(/\/+$/, "") + "/admin" : "(set PUBLIC_URL in .env)")}`);
+  console.log(`[Gemini Store VPS] Cron interval: ${CRON_INTERVAL_MS / 1000}s`);
+  setInterval(runScheduledTick, CRON_INTERVAL_MS);
+
+  // Auto-register Telegram Webhook cleanly on boot when AUTO_SET_WEBHOOK=1
+  if (
+    process.env.AUTO_SET_WEBHOOK === "1" &&
+    process.env.BOT_TOKEN &&
+    process.env.WEBHOOK_SECRET &&
+    process.env.PUBLIC_URL &&
+    process.env.PUBLIC_URL.startsWith("https://") &&
+    !process.env.PUBLIC_URL.includes("PENDING_ORACLE_IP")
+  ) {
+    const whUrl = `${process.env.PUBLIC_URL.replace(/\/+$/, "")}/webhook/${process.env.WEBHOOK_SECRET}`;
+    fetch(`https://api.telegram.org/bot${process.env.BOT_TOKEN}/setWebhook`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ url: whUrl, secret_token: process.env.WEBHOOK_SECRET, max_connections: 100 }),
+    })
+      .then((r) => r.json())
+      .then((j) => console.log("[Gemini Store VPS] Auto setWebhook:", j && j.ok ? "OK" : JSON.stringify(j)))
+      .catch((e) => console.warn("[Gemini Store VPS] Auto setWebhook error:", e && e.message ? e.message : e));
+
+    // Also re-register webhooks for any active Multi-Bot instances saved in config
+    storeDb.prepare("SELECT value FROM kv WHERE key = ?1").bind("config").first()
+      .then((row) => {
+        if (!row || !row.value) return;
+        const cfg = JSON.parse(row.value);
+        const bots = Array.isArray(cfg.bots) ? cfg.bots : [];
+        for (const b of bots) {
+          if (!b || b.active === false || !b.token || !b.id) continue;
+          const bUrl = `${process.env.PUBLIC_URL.replace(/\/+$/, "")}/webhook/${process.env.WEBHOOK_SECRET}/${b.id}`;
+          fetch(`https://api.telegram.org/bot${b.token}/setWebhook`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ url: bUrl, secret_token: process.env.WEBHOOK_SECRET, max_connections: 100 }),
+          })
+            .then((r) => r.json())
+            .then((j) => console.log(`[Gemini Store VPS] Multi-Bot @${b.username || b.id} setWebhook:`, j && j.ok ? "OK" : JSON.stringify(j)))
+            .catch(() => {});
+        }
+      })
+      .catch(() => {});
+  }
+});
+
+process.on("SIGINT", () => {
+  console.log("\n[Gemini Store VPS] Shutting down cleanly...");
+  server.close(() => {
+    storeDb.close();
+    process.exit(0);
+  });
+});
+process.on("SIGTERM", () => {
+  server.close(() => {
+    storeDb.close();
+    process.exit(0);
+  });
+});

@@ -1,0 +1,13 @@
+{
+  "name": "batman-store-os",
+  "version": "2.0.0",
+  "description": "Zero-limit Node.js + Turso SQLite runtime for Batman Store Telegram Bot + Admin App",
+  "type": "module",
+  "scripts": {
+    "start": "node --no-warnings server.mjs",
+    "webhook": "node --no-warnings set-webhook.mjs"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  }
+}
