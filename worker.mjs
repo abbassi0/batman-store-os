@@ -548,6 +548,7 @@ async function loadPM(kv) {
   PM.binid = c.binance_id || FALLBACK_BINANCE_ID;
   PM.guide = c.guide_on === true;
   PM.kbm = c.kbm === true;
+  PM.gb = gbCfg(c).on;
   PM.addr = addr;
   PM.binance = (pm.binance === undefined ? true : !!pm.binance) && PM.binid !== "PENDING";
   PM.bep20 = (pm.bep20 === undefined ? !!addr : !!pm.bep20) && !!addr;
@@ -749,6 +750,255 @@ function statLineVal(cfg, live, k) {
   return live[k];
 }
 
+// ---------- Customizable Daily Gift Box Engine (prizes + exact drop rates %) ----------
+const GB_LABELS = {
+  ar: "🎁 صندوق الهدية",
+  en: "🎁 Gift Box",
+  fr: "🎁 Boîte Cadeau",
+  ru: "🎁 Подарочный бокс",
+  hi: "🎁 गिफ्ट बॉक्स"
+};
+function gbCfg(cfg) {
+  const g = (cfg && cfg.giftbox) || null;
+  if (!g) {
+    return {
+      on: true,
+      cooldown_hours: 24,
+      min_refs: 0,
+      prizes: [
+        { cents: 5, weight: 50 },
+        { cents: 10, weight: 30 },
+        { cents: 25, weight: 15 },
+        { cents: 50, weight: 4 },
+        { cents: 100, weight: 1 }
+      ]
+    };
+  }
+  const prizes = Array.isArray(g.prizes) ? g.prizes.map(function (p) {
+    return {
+      cents: Math.max(0, Math.min(100000, Math.round(Number(p && p.cents) || 0))),
+      weight: Math.max(0, Math.min(100000, Number(p && p.weight) || 0))
+    };
+  }).filter(function (p) { return p.weight > 0; }).slice(0, 20) : [];
+  return {
+    on: g.on !== false,
+    cooldown_hours: Math.max(1, Math.min(720, parseInt(g.cooldown_hours, 10) || 24)),
+    min_refs: Math.max(0, Math.min(100, parseInt(g.min_refs, 10) || 0)),
+    prizes: prizes.length ? prizes : [{ cents: 5, weight: 100 }]
+  };
+}
+function gbMenuBtnLabel() {
+  try {
+    const lc = ACTOR_UID ? LANGC.get(String(ACTOR_UID)) : null;
+    return GB_LABELS[(lc && lc.l) || "en"] || GB_LABELS.en;
+  } catch (e) { return GB_LABELS.en; }
+}
+function gbRollPrize(prizes) {
+  let total = 0;
+  for (const p of prizes) total += Number(p.weight) || 0;
+  if (!(total > 0)) return prizes[0] || { cents: 0, weight: 100 };
+  const u32 = new Uint32Array(1);
+  crypto.getRandomValues(u32);
+  let r = (u32[0] / 4294967296) * total;
+  for (const p of prizes) {
+    r -= Number(p.weight) || 0;
+    if (r <= 0) return p;
+  }
+  return prizes[prizes.length - 1];
+}
+async function gbSendScreen(kv, chatId, uid, mid) {
+  const cfg = await getConfig(kv);
+  const g = gbCfg(cfg);
+  const lang = await langOf(uid);
+  const L = {
+    ar: {
+      off: "🎁 صندوق الهدية متوقف حالياً.",
+      title: "🎁 <b>صندوق الهدية اليومي</b>",
+      sub: "افتح الصندوق واربح رصيداً فورياً للشراء من المتجر!",
+      prizes: "🎯 <b>الجوائز المتاحة ونسبة السقوط:</b>",
+      empty: "حظ أوفر المرة القادمة",
+      streak: "🔥 سلسلتك المتتالية",
+      ready: "✅ صندوقك جاهز للفتح الآن!",
+      wait: "⏳ لقد فتحت صندوقك بالفعل! متبقي:",
+      needRef: "👥 تحتاج إلى <b>{n}</b> إحالة مقبولة على الأقل لفتح الصندوق (لديك حالياً: {cur}).",
+      btnOpen: "🎁 افتح صندوق الهدية الآن!",
+      btnShop: "🛍 تسوّق برصيدك",
+      btnRef: "🎁 ادعُ أصدقاءك",
+      btnBack: "◀️ القائمة الرئيسية"
+    },
+    fr: {
+      off: "🎁 La Boîte Cadeau est actuellement désactivée.",
+      title: "🎁 <b>Boîte Cadeau Quotidienne</b>",
+      sub: "Ouvrez votre boîte et gagnez du solde instantané pour la boutique !",
+      prizes: "🎯 <b>Récompenses possibles :</b>",
+      empty: "Plus de chance la prochaine fois",
+      streak: "🔥 Série actuelle",
+      ready: "✅ Votre boîte est prête à être ouverte !",
+      wait: "⏳ Déjà ouverte ! Prochaine boîte dans :",
+      needRef: "👥 Vous devez avoir au moins <b>{n}</b> parrainage(s) (actuel : {cur}).",
+      btnOpen: "🎁 Ouvrir la Boîte Cadeau !",
+      btnShop: "🛍 Boutique",
+      btnRef: "🎁 Inviter des amis",
+      btnBack: "◀️ Menu principal"
+    },
+    ru: {
+      off: "🎁 Подарочный бокс временно отключён.",
+      title: "🎁 <b>Ежедневный Подарочный Бокс</b>",
+      sub: "Откройте бокс и получите мгновенный бонус на баланс магазина!",
+      prizes: "🎯 <b>Возможные награды:</b>",
+      empty: "Повезёт в следующий раз",
+      streak: "🔥 Ваша серия",
+      ready: "✅ Ваш бокс готов к открытию!",
+      wait: "⏳ Уже открыто! Следующий бокс через:",
+      needRef: "👥 Нужно минимум <b>{n}</b> реферал(ов) (сейчас: {cur}).",
+      btnOpen: "🎁 Открыть Подарочный Бокс!",
+      btnShop: "🛍 В магазин",
+      btnRef: "🎁 Пригласить друзей",
+      btnBack: "◀️ Главное меню"
+    },
+    hi: {
+      off: "🎁 गिफ्ट बॉक्स अभी बंद है।",
+      title: "🎁 <b>डेली गिफ्ट बॉक्स</b>",
+      sub: "बॉक्स खोलें और स्टोर में खरीदारी के लिए तुरंत बैलेंस जीतें!",
+      prizes: "🎯 <b>उपलब्ध इनाम:</b>",
+      empty: "अगली बार बेहतर किस्मत",
+      streak: "🔥 आपकी स्ट्रीक",
+      ready: "✅ आपका गिफ्ट बॉक्स खुलने के लिए तैयार है!",
+      wait: "⏳ पहले ही खोला जा चुका है! अगला बॉक्स:",
+      needRef: "👥 खोलने के लिए कम से कम <b>{n}</b> रेफरल चाहिए (अभी: {cur})।",
+      btnOpen: "🎁 अभी गिफ्ट बॉक्स खोलें!",
+      btnShop: "🛍 शॉपिंग करें",
+      btnRef: "🎁 दोस्तों को बुलाएँ",
+      btnBack: "◀️ मुख्य मेनू"
+    },
+    en: {
+      off: "🎁 Gift Box is currently disabled.",
+      title: "🎁 <b>Daily Gift Box</b>",
+      sub: "Open your box and win instant store credit!",
+      prizes: "🎯 <b>Possible Rewards & Drop Rates:</b>",
+      empty: "Better luck next time",
+      streak: "🔥 Current Streak",
+      ready: "✅ Your Gift Box is ready to open!",
+      wait: "⏳ Already claimed! Next box in:",
+      needRef: "👥 You need at least <b>{n}</b> referral(s) to open (current: {cur}).",
+      btnOpen: "🎁 Open Gift Box Now!",
+      btnShop: "🛍 Shop With Balance",
+      btnRef: "🎁 Invite Friends",
+      btnBack: "◀️ Main Menu"
+    }
+  }[lang] || null;
+  const T = L || { off: "🎁 Gift Box is currently disabled.", title: "🎁 <b>Daily Gift Box</b>", sub: "Open your box and win instant store credit!", prizes: "🎯 <b>Possible Rewards:</b>", empty: "Better luck next time", streak: "🔥 Streak", ready: "✅ Ready!", wait: "⏳ Next box in:", needRef: "👥 Need {n} refs ({cur})", btnOpen: "🎁 Open Gift Box Now!", btnShop: "🛍 Shop", btnRef: "🎁 Invite", btnBack: "◀️ Main Menu" };
+  if (!g.on) return editOrSend(chatId, mid, T.off, { reply_markup: kb([[btn(T.btnBack, "menu")]]) });
+
+  const totalW = g.prizes.reduce(function (a, b) { return a + (Number(b.weight) || 0); }, 0) || 1;
+  const pLines = g.prizes.map(function (p) {
+    const pct = ((Number(p.weight) || 0) * 100 / totalW);
+    const pctStr = pct % 1 === 0 ? pct.toFixed(0) : pct.toFixed(1);
+    const lbl = p.cents > 0 ? ("<b>" + usd(p.cents) + "</b>") : T.empty;
+    return "• " + lbl + "  (<code>" + pctStr + "%</code>)";
+  }).join("\n");
+
+  const rec = await jget(kv, "gb:last:" + uid, { ts: 0, streak: 0, total_cents: 0, opens: 0 });
+  const cdMs = g.cooldown_hours * 3600000;
+  const remMs = (rec.ts || 0) + cdMs - Date.now();
+  const rows = [];
+  let statusLine = T.ready;
+  if (remMs > 0) {
+    const hrs = Math.floor(remMs / 3600000);
+    const mins = Math.max(1, Math.ceil((remMs % 3600000) / 60000));
+    statusLine = T.wait + " <b>" + hrs + "h " + mins + "m</b>";
+    rows.push([btn(T.btnShop, "catalog", "primary")]);
+  } else if (g.min_refs > 0) {
+    const rj = parseInt((await kv.get("ref:joined:" + uid)) || "0", 10) || 0;
+    const ra = await refAvail(kv, uid);
+    const curR = Math.max(rj, ra.ok || 0);
+    if (curR < g.min_refs) {
+      statusLine = T.needRef.replace("{n}", String(g.min_refs)).replace("{cur}", String(curR));
+      rows.push([btn(T.btnRef, "referrals", "primary")]);
+    } else {
+      rows.push([btn(T.btnOpen, "giftbox_open", "success")]);
+    }
+  } else {
+    rows.push([btn(T.btnOpen, "giftbox_open", "success")]);
+  }
+  rows.push([btn(T.btnBack, "menu")]);
+  const msgText = T.title + "\n" + T.sub + "\n\n" + T.prizes + "\n" + pLines +
+    (rec.streak > 0 ? ("\n\n" + T.streak + ": <b>" + rec.streak + "</b>") : "") +
+    "\n\n" + statusLine;
+  return editOrSend(chatId, mid, msgText, { _nt: 1, reply_markup: kb(rows) });
+}
+async function gbOpenBox(kv, chatId, uid, mid, cbId) {
+  const cfg = await getConfig(kv);
+  const g = gbCfg(cfg);
+  const lang = await langOf(uid);
+  if (!g.on) return answerCb(cbId, "Gift Box OFF", true);
+  const rec = await jget(kv, "gb:last:" + uid, { ts: 0, streak: 0, total_cents: 0, opens: 0 });
+  const cdMs = g.cooldown_hours * 3600000;
+  const now = Date.now();
+  if (rec.ts && (now - rec.ts) < cdMs) {
+    const remMs = rec.ts + cdMs - now;
+    const hrs = Math.floor(remMs / 3600000);
+    const mins = Math.max(1, Math.ceil((remMs % 3600000) / 60000));
+    await answerCb(cbId, "⏳ " + hrs + "h " + mins + "m", true);
+    return gbSendScreen(kv, chatId, uid, mid);
+  }
+  if (g.min_refs > 0) {
+    const rj = parseInt((await kv.get("ref:joined:" + uid)) || "0", 10) || 0;
+    const ra = await refAvail(kv, uid);
+    if (Math.max(rj, ra.ok || 0) < g.min_refs) {
+      await answerCb(cbId, "Need " + g.min_refs + " referrals", true);
+      return gbSendScreen(kv, chatId, uid, mid);
+    }
+  }
+  await answerCb(cbId, "🎁 ...");
+  const won = gbRollPrize(g.prizes);
+  const cents = Math.max(0, Math.round(Number(won.cents) || 0));
+  const newStreak = (rec.ts && (now - rec.ts) <= cdMs * 2.2) ? ((rec.streak || 0) + 1) : 1;
+  await kv.put("gb:last:" + uid, JSON.stringify({
+    ts: now,
+    streak: newStreak,
+    total_cents: (rec.total_cents || 0) + cents,
+    opens: (rec.opens || 0) + 1
+  }));
+  let nb = await getBal(kv, uid);
+  if (cents > 0) {
+    nb += cents;
+    await kv.put("bal:" + uid, String(nb));
+    const prevGbBonus = parseInt((await kv.get("gb:bonus:" + uid)) || "0", 10) || 0;
+    await kv.put("gb:bonus:" + uid, String(prevGbBonus + cents));
+  }
+  const st = await jget(kv, "gb:stats", { opens: 0, total_given_cents: 0 });
+  st.opens = (st.opens || 0) + 1;
+  st.total_given_cents = (st.total_given_cents || 0) + cents;
+  await kv.put("gb:stats", JSON.stringify(st));
+  await logEvent(kv, "Gift Box opened by " + uid + ": +" + usd(cents) + " (streak " + newStreak + ")");
+
+  const winMsgs = {
+    ar: cents > 0
+      ? ("🎉 <b>مبروك! فتحت صندوق الهدية!</b>\n\n🎁 ربحت: <b>+" + usd(cents) + "</b>\n💰 رصيدك الآن: <b>" + usd(nb) + "</b>\n🔥 سلسلتك: <b>" + newStreak + "</b>\n\n👇 استعمل رصيدك للشراء الآن أو اشحن الفرق!")
+      : ("🎁 <b>فتحت صندوق الهدية!</b>\n\n😅 حظ أوفر في المرة القادمة! ارجع بعد <b>" + g.cooldown_hours + " ساعة</b> لمحاولة جديدة.\n💰 رصيدك الحالي: <b>" + usd(nb) + "</b>"),
+    fr: cents > 0
+      ? ("🎉 <b>Félicitations ! Boîte Cadeau ouverte !</b>\n\n🎁 Vous avez gagné : <b>+" + usd(cents) + "</b>\n💰 Votre solde : <b>" + usd(nb) + "</b>\n🔥 Série : <b>" + newStreak + "</b>")
+      : ("🎁 <b>Boîte Cadeau ouverte !</b>\n\n😅 Plus de chance dans <b>" + g.cooldown_hours + "h</b> !\n💰 Votre solde : <b>" + usd(nb) + "</b>"),
+    ru: cents > 0
+      ? ("🎉 <b>Поздравляем! Вы открыли бокс!</b>\n\n🎁 Выигрыш: <b>+" + usd(cents) + "</b>\n💰 Ваш баланс: <b>" + usd(nb) + "</b>\n🔥 Серия: <b>" + newStreak + "</b>")
+      : ("🎁 <b>Бокс открыт!</b>\n\n😅 Повезёт через <b>" + g.cooldown_hours + " ч.</b>!\n💰 Баланс: <b>" + usd(nb) + "</b>"),
+    hi: cents > 0
+      ? ("🎉 <b>बधाई हो! गिफ्ट बॉक्स खुल गया!</b>\n\n🎁 आपने जीते: <b>+" + usd(cents) + "</b>\n💰 आपका बैलेंस: <b>" + usd(nb) + "</b>\n🔥 स्ट्रीक: <b>" + newStreak + "</b>")
+      : ("🎁 <b>गिफ्ट बॉक्स खुल गया!</b>\n\n😅 अगली बार बेहतर किस्मत! <b>" + g.cooldown_hours + " घंटे</b> बाद फिर कोशिश करें।"),
+    en: cents > 0
+      ? ("🎉 <b>Congrats! You opened the Gift Box!</b>\n\n🎁 You won: <b>+" + usd(cents) + "</b>\n💰 New Balance: <b>" + usd(nb) + "</b>\n🔥 Streak: <b>" + newStreak + "</b>\n\n👇 Use your credit to buy now or top up the difference!")
+      : ("🎁 <b>Gift Box Opened!</b>\n\n😅 Better luck next time! Come back in <b>" + g.cooldown_hours + "h</b> for another free box.\n💰 Balance: <b>" + usd(nb) + "</b>")
+  };
+  const shopLbl = { ar: "🛍 اشترِ الآن برصيدك", fr: "🛍 Acheter maintenant", ru: "🛍 Купить сейчас", hi: "🛍 अभी खरीदें", en: "🛍 Shop Now" }[lang] || "🛍 Shop Now";
+  const topLbl = { ar: "➕ شحن الرصيد", fr: "➕ Recharger", ru: "➕ Пополнить", hi: "➕ रिचार्ज", en: "➕ Top Up" }[lang] || "➕ Top Up";
+  const backLbl = { ar: "◀️ القائمة الرئيسية", fr: "◀️ Menu", ru: "◀️ Меню", hi: "◀️ मेनू", en: "◀️ Main Menu" }[lang] || "◀️ Main Menu";
+  return editOrSend(chatId, mid, winMsgs[lang] || winMsgs.en, {
+    _nt: 1,
+    reply_markup: kb([[btn(shopLbl, "catalog", "success"), btn(topLbl, "topup", "primary")], [btn(backLbl, "menu")]])
+  });
+}
+
 // ---------- Buyer UI ----------
 function mainMenu() {
   const rows = [
@@ -758,6 +1008,7 @@ function mainMenu() {
     [btn(tx("menu.support"), "support", "")],
     [btn(KB_LANG, "langmenu", "")],
   ];
+  if (PM.gb) rows.splice(3, 0, [btn(gbMenuBtnLabel(), "giftbox", "success")]);
   // Owner-ordered highlight (2026-12-03): the AI Pack as the best seller, full width on top.
   // Shown only while that pack is visible; name and price always live.
   const hot = (PM.packs || []).filter(function (k) { return k.id === "k1"; })[0];
@@ -842,7 +1093,10 @@ async function kbMainRows(kv) {
   const offers = KB_OFFERS;
   const nPM = (PM.binance ? 1 : 0) + (PM.bep20 ? 1 : 0) + (PM.solana ? 1 : 0) + (PM.btc ? 1 : 0);
   const top = "\u2795 Top Up" + (nPM !== 1 ? "" : PM.bep20 ? " \u2022 USDT BEP20" : PM.solana ? " \u2022 SOL" : PM.btc ? " \u2022 BTC" : " \u2022 Binance Pay");
-  return [[offers, KB_PACKS], [top], [KB_BAL, KB_ORD], [KB_INV, KB_WD], [KB_LANG, KB_SUP], [KB_HOME]];
+  const rows = [[offers, KB_PACKS], [top], [KB_BAL, KB_ORD], [KB_INV, KB_WD]];
+  if (PM.gb) rows.push([gbMenuBtnLabel()]);
+  rows.push([KB_LANG, KB_SUP], [KB_HOME]);
+  return rows;
 }
 async function mmk(kv) { return PM.kbm ? rk(await kbMainRows(kv)) : mainMenu(); }
 async function kbSendHome(kv, chatId, uid) {
@@ -876,6 +1130,7 @@ async function kbRoute(kv, msg, uid, chatId, text) {
   else if (t === nrm(KB_BAL)) act = "balance";
   else if (t === nrm(KB_ORD)) act = "orders";
   else if (t === nrm(KB_INV)) act = "referrals";
+  else if (Object.values(GB_LABELS).some(function (lb) { return t === nrm(lb); })) act = "giftbox";
   else if (t === nrm(KB_LANG)) act = "lang";
   else if (t === nrm(KB_PACKS)) act = "packs";
   else if (t === nrm(KB_SUB)) act = "submit";
@@ -896,6 +1151,7 @@ async function kbRoute(kv, msg, uid, chatId, text) {
   if (act === "support") return { r: await cbk("support") };
   if (act === "orders") return { r: await cbk("orders") };
   if (act === "referrals") return { r: await cbk("referrals") };
+  if (act === "giftbox") return { r: await cbk("giftbox") };
   if (act === "balance") return { r: await send(chatId, tx("balance.text", { balance: usd(await getBal(kv, uid)) }), { reply_markup: rk(await kbMainRows(kv)) }) };
   if (act === "topup") return { r: await sendTopupChoice(kv, chatId, 0) };
   if (act === "how") {
@@ -2549,6 +2805,8 @@ async function handleCallback(update, kv) {
     return beginTopup(kv, uid, chatId, mid, data.length > 12 ? data.slice(12) : "");
   }
   if (data === "orders") { await answerCb(cb.id); return sendOrders(kv, chatId, uid, mid); }
+  if (data === "giftbox") { await answerCb(cb.id); return gbSendScreen(kv, chatId, uid, mid); }
+  if (data === "giftbox_open") { return gbOpenBox(kv, chatId, uid, mid, cb.id); }
   if (data === "referrals") {
     await answerCb(cb.id);
     const st = await jget(kv, "ref:stats:" + uid, { count: 0, earned: 0 });
@@ -7522,6 +7780,37 @@ async function handleAdmin(request, env, url) {
     }
 
     return jsonRes(Object.assign({ ok: true }, safeList()));
+  }
+
+  // Customizable Gift Box Admin API (prizes + exact drop-rate %)
+  if (path === "/admin/api/giftbox") {
+    const mode = String(body.mode || "get");
+    const cfg = await getConfig(kv);
+    if (mode === "save") {
+      const rawPrizes = Array.isArray(body.prizes) ? body.prizes : [];
+      const cleanPrizes = rawPrizes.map(function (p) {
+        return {
+          cents: Math.max(0, Math.min(100000, Math.round(Number(p && p.cents) || 0))),
+          weight: Math.max(0, Math.min(100000, Number(p && p.weight) || 0))
+        };
+      }).filter(function (p) { return p.weight > 0; }).slice(0, 20);
+      if (!cleanPrizes.length) return jsonRes({ ok: false, error: "need_at_least_one_prize" }, 400);
+      cfg.giftbox = {
+        on: body.on === true || body.on === 1 || body.on === "1",
+        cooldown_hours: Math.max(1, Math.min(720, parseInt(body.cooldown_hours, 10) || 24)),
+        min_refs: Math.max(0, Math.min(100, parseInt(body.min_refs, 10) || 0)),
+        prizes: cleanPrizes
+      };
+      await kv.put("config", JSON.stringify(cfg));
+      globalThis.__PM_AT = 0;
+      await logEvent(kv, "Gift Box updated: " + (cfg.giftbox.on ? "ON" : "OFF") + " (" + cleanPrizes.length + " prizes, " + cfg.giftbox.cooldown_hours + "h)");
+    } else if (mode === "reset_user") {
+      const ruid = String(body.uid || "").replace(/\D/g, "");
+      if (ruid) await kv.delete("gb:last:" + ruid);
+    }
+    const g = gbCfg(cfg);
+    const stats = await jget(kv, "gb:stats", { opens: 0, total_given_cents: 0 });
+    return jsonRes({ ok: true, giftbox: g, stats: stats });
   }
 
   return jsonRes({ ok: false, error: "notfound" }, 404);
