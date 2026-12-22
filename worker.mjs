@@ -6054,20 +6054,42 @@ async function handleAdmin(request, env, url) {
     if (PCACHE.b && PCACHE.uv === uvv && PCACHE.bn === users.length && nowp - PCACHE.uat < 1800000) balances = PCACHE.b; else {
     balances = [];
     let preB = null;
-    if (typeof kv.__mget === "function") { const ks = []; for (const u0 of users) { ks.push("bal:" + u0); ks.push("ref:joined:" + u0); ks.push("ref:stats:" + u0); ks.push("uinfo:" + u0); } preB = await kv.__mget(ks); }
+    if (typeof kv.__mget === "function") { const ks = []; for (const u0 of users) { ks.push("bal:" + u0); ks.push("ref:joined:" + u0); ks.push("ref:stats:" + u0); ks.push("ref:ok:" + u0); ks.push("ref:referred:" + u0); ks.push("orders:" + u0); ks.push("uinfo:" + u0); } preB = await kv.__mget(ks); }
     for (const uid2 of users) {
       const rst = preB ? pj(preB["ref:stats:" + uid2], null) : await jget(kv, "ref:stats:" + uid2, null);
       const bv = preB ? preB["bal:" + uid2] : await kv.get("bal:" + uid2);
       const bn = parseInt(bv || "0", 10);
       const rj = preB ? preB["ref:joined:" + uid2] : await kv.get("ref:joined:" + uid2);
+      const rok = preB ? preB["ref:ok:" + uid2] : await kv.get("ref:ok:" + uid2);
+      const rby = preB ? pj(preB["ref:referred:" + uid2], null) : await jget(kv, "ref:referred:" + uid2, null);
+      const uod = preB ? (pj(preB["orders:" + uid2], []) || []) : (await jget(kv, "orders:" + uid2, []) || []);
+      let uSpent = 0; if (Array.isArray(uod)) uod.forEach(function (x) { uSpent += (x && x.price ? Number(x.price) : 0); });
       const uiB = preB ? pj(preB["uinfo:" + uid2], null) : null;
-      balances.push({ nm: uiB ? (String(uiB.fn || "") + " " + String(uiB.ln || "")).trim() : "", un: uiB ? String(uiB.un || "") : "", lg: uiB ? String(uiB.lg || "") : "", uid: uid2, balance: isNaN(bn) ? 0 : bn, ref_joined: parseInt(rj || "0", 10), ref_count: rst ? rst.count : 0, ref_earned: rst ? rst.earned : 0 });
+      balances.push({
+        nm: uiB ? (String(uiB.fn || "") + " " + String(uiB.ln || "")).trim() : "",
+        un: uiB ? String(uiB.un || "") : "",
+        lg: uiB ? String(uiB.l || uiB.lg || "") : "",
+        uid: uid2,
+        balance: isNaN(bn) ? 0 : bn,
+        ref_joined: parseInt(rj || "0", 10) || 0,
+        ref_ok: parseInt(rok || "0", 10) || 0,
+        ref_count: rst ? (rst.count || 0) : 0,
+        ref_earned: rst ? (rst.earned || 0) : 0,
+        referred_by: rby && rby.referrer ? String(rby.referrer) : "",
+        n_orders: Array.isArray(uod) ? uod.length : 0,
+        spent: uSpent,
+        first: uiB && uiB.first ? Number(uiB.first) : 0,
+        bot_id: uiB && uiB.bot_id ? String(uiB.bot_id) : "",
+        dep_cents: 0
+      });
     }
     PCACHE.b = balances; PCACHE.uv = uvv; PCACHE.bn = users.length; PCACHE.uat = nowp; }
     const tlist = await kv.list({ prefix: "topup:" });
     const topups = [];
     const preT = typeof kv.__mget === "function" ? await kv.__mget(tlist.keys.map(function (k) { return k.name; })) : null;
-    for (const k of tlist.keys) { const t = preT ? pj(preT[k.name], null) : await jget(kv, k.name, null); if (t) topups.push({ tid: k.name.slice(6), uid: t.uid, amount_cents: t.amount_cents, ref: t.ref, nl: t.nl || "", net: t.net || "", photo: t.photo || "", dup: !!t.dup, status: t.status, ts: t.ts || 0 }); }
+    const depByUid = {};
+    for (const k of tlist.keys) { const t = preT ? pj(preT[k.name], null) : await jget(kv, k.name, null); if (t) { if (t.status === "approved") depByUid[String(t.uid)] = (depByUid[String(t.uid)] || 0) + (Number(t.amount_cents) || 0); topups.push({ tid: k.name.slice(6), uid: t.uid, amount_cents: t.amount_cents, ref: t.ref, nl: t.nl || "", net: t.net || "", photo: t.photo || "", dup: !!t.dup, status: t.status, ts: t.ts || 0 }); } }
+    balances.forEach(function (b) { if (b) b.dep_cents = depByUid[String(b.uid)] || 0; });
     topups.sort(function (a, b) { return b.ts - a.ts; });
     { const __ap = new Set(topups.filter(function (x) { return x.status === "approved"; }).map(function (x) { return String(x.uid); })); const __done = new Set();
       for (const x of topups) { x.fbn = 0; if (x.status === "pending" && !__ap.has(String(x.uid)) && (x.amount_cents || 0) >= FB_MIN_CENTS && !__done.has(String(x.uid) + ":" + x.tid)) x.fbn = Math.min(x.amount_cents, FB_CAP_CENTS); } }
