@@ -221,7 +221,7 @@ async function wdDecide(kv, wid, approve) {
 function adminList(raw) { return String(raw === null || raw === undefined ? "" : raw).split(",").map(function (x) { return x.trim(); }).filter(Boolean); }
 async function getAdmin(kv) { const r = await kv.get("admin"); const l = adminList(r); return l.length ? l[0] : null; }
 async function getAdminIds(kv) { return adminList(await kv.get("admin")); }
-async function sendAdmins(kv, text, extra) { const ids = await getAdminIds(kv); for (const id of ids) { try { await send(id, text, extra); } catch (e) { } } }
+async function sendAdmins(kv, text, extra) { const ids = await getAdminIds(kv); const ex = Object.assign({ _nt: 1 }, extra || {}); for (const id of ids) { try { await send(id, text, ex); } catch (e) { } } }
 const ADMC = new Map();
 async function isAdmin(kv, uid) {
   const l = await getAdminIds(kv);
@@ -931,7 +931,7 @@ async function gbOpenBox(kv, chatId, uid, mid, cbId) {
   const cfg = await getConfig(kv);
   const g = gbCfg(cfg);
   const lang = await langOf(uid);
-  if (!g.on) return answerCb(cbId, "Gift Box OFF", true);
+  if (!g.on) return answerCb(cbId, ({ ar: "🎁 صندوق الهدية متوقف حالياً", fr: "🎁 Boîte Cadeau désactivée", ru: "🎁 Подарочный бокс отключён", hi: "🎁 गिफ्ट बॉक्स बंद है", en: "🎁 Gift Box is OFF" }[lang] || "🎁 Gift Box is OFF"), true);
   const rec = await jget(kv, "gb:last:" + uid, { ts: 0, streak: 0, total_cents: 0, opens: 0 });
   const cdMs = g.cooldown_hours * 3600000;
   const now = Date.now();
@@ -946,7 +946,8 @@ async function gbOpenBox(kv, chatId, uid, mid, cbId) {
     const rj = parseInt((await kv.get("ref:joined:" + uid)) || "0", 10) || 0;
     const ra = await refAvail(kv, uid);
     if (Math.max(rj, ra.ok || 0) < g.min_refs) {
-      await answerCb(cbId, "Need " + g.min_refs + " referrals", true);
+      const nrToast = { ar: "تحتاج " + g.min_refs + " إحالات", fr: "Il faut " + g.min_refs + " parrainages", ru: "Нужно " + g.min_refs + " рефералов", hi: g.min_refs + " रेफरल चाहिए", en: "Need " + g.min_refs + " referrals" }[lang] || ("Need " + g.min_refs + " referrals");
+      await answerCb(cbId, nrToast, true);
       return gbSendScreen(kv, chatId, uid, mid);
     }
   }
@@ -1005,7 +1006,7 @@ function defaultFaqItems() {
     {
       id: "f1",
       q: {
-        ar: "⚡ كيفاش نفعّل الاشتراك بعد الشراء؟",
+        ar: "⚡ كيف أفعّل الاشتراك بعد الشراء؟",
         en: "⚡ How do I activate my subscription after buying?",
         fr: "⚡ Comment activer mon abonnement après l'achat ?",
         ru: "⚡ Как активировать подписку после покупки?",
@@ -1022,7 +1023,7 @@ function defaultFaqItems() {
     {
       id: "f2",
       q: {
-        ar: "🛡️ واش كاين ضمان على المنتجات؟",
+        ar: "🛡️ هل يوجد ضمان على المنتجات؟",
         en: "🛡️ Do products come with a warranty?",
         fr: "🛡️ Les produits ont-ils une garantie ?",
         ru: "🛡️ Есть ли гарантия на товары?",
@@ -1039,7 +1040,7 @@ function defaultFaqItems() {
     {
       id: "f3",
       q: {
-        ar: "💳 كيفاش نشحن رصيدي فالبوت؟",
+        ar: "💳 كيف أشحن رصيدي في البوت؟",
         en: "💳 How do I top up my wallet balance?",
         fr: "💳 Comment recharger mon solde ?",
         ru: "💳 Как пополнить баланс?",
@@ -1050,13 +1051,13 @@ function defaultFaqItems() {
         en: "💳 Tap <b>➕ Top Up</b> from the main menu, pick your preferred crypto network, send the payment, then tap <b>✅ Submit a top-up</b> and enter your amount + TxID / screenshot.",
         fr: "💳 Appuyez sur <b>➕ Recharger</b>, choisissez votre réseau crypto, envoyez le paiement puis envoyez le montant + TxID ou capture d'écran.",
         ru: "💳 Нажмите <b>➕ Пополнить</b> в главном меню, выберите сеть, отправьте перевод и отправьте сумму + TxID или скриншот.",
-        hi: "💳 मुख्य मेनू से <b>➕ Top Up</b> दबाएँ, नेटवर्क चुनें, पेमेंट भेजें और अमाउंट + TxID या स्क्रीनशॉट सबमिट करें।"
+        hi: "💳 मुख्य मेनू से <b>➕ टॉप अप</b> दबाएँ, नेटवर्क चुनें, पेमेंट भेजें और अमाउंट + TxID या स्क्रीनशॉट सबमिट करें।"
       }
     },
     {
       id: "f4",
       q: {
-        ar: "⏳ شحال كياخد قبول الشحن أو التسليم؟",
+        ar: "⏳ كم يستغرق قبول الشحن أو التسليم؟",
         en: "⏳ How fast are top-ups & deliveries processed?",
         fr: "⏳ Combien de temps prend la validation ?",
         ru: "⏳ Как быстро подтверждается пополнение и доставка?",
@@ -1226,8 +1227,8 @@ async function kbMainRows(kv) {
   const sh = await kbShown(kv);
   let from = null; for (const it of sh.items) { if (from === null || it.cents < from) from = it.cents; }
   const offers = KB_OFFERS;
-  const nPM = (PM.binance ? 1 : 0) + (PM.bep20 ? 1 : 0) + (PM.solana ? 1 : 0) + (PM.btc ? 1 : 0);
-  const top = "\u2795 Top Up" + (nPM !== 1 ? "" : PM.bep20 ? " \u2022 USDT BEP20" : PM.solana ? " \u2022 SOL" : PM.btc ? " \u2022 BTC" : " \u2022 Binance Pay");
+  const nPM = (PM.binance ? 1 : 0) + (PM.bep20 ? 1 : 0) + (PM.solana ? 1 : 0) + (PM.btc ? 1 : 0) + (PM.eth ? 1 : 0) + (PM.trx ? 1 : 0);
+  const top = "\u2795 Top Up" + (nPM !== 1 ? "" : PM.bep20 ? " \u2022 USDT BEP20" : PM.solana ? " \u2022 SOL" : PM.btc ? " \u2022 BTC" : PM.eth ? " \u2022 ETH" : PM.trx ? " \u2022 TRX" : " \u2022 Binance Pay");
   const rows = [[offers, KB_PACKS], [top], [KB_BAL, KB_ORD], [KB_INV, KB_WD]];
   if (PM.gb) rows.push([gbMenuBtnLabel()]);
   rows.push([KB_LANG, KB_SUP], [KB_HOME]);
@@ -1250,7 +1251,7 @@ async function kbSendOffers(kv, chatId) {
 async function kbTopupRows(kv) {
   await loadPM(kv);
   const rows = [];
-  if (PM.binance || PM.bep20 || PM.solana || PM.btc) rows.push([KB_SUB]);
+  if (PM.binance || PM.bep20 || PM.solana || PM.btc || PM.eth || PM.trx || (PM.cpm && PM.cpm.length)) rows.push([KB_SUB]);
   if (PM.guide && (PM.bep20 || PM.solana || PM.btc || PM.eth || PM.trx)) rows.push([KB_HOW]);
   rows.push([KB_HOME, KB_SUP]);
   return rows;
@@ -1265,6 +1266,7 @@ async function kbRoute(kv, msg, uid, chatId, text) {
   else if (t === nrm(KB_BAL)) act = "balance";
   else if (t === nrm(KB_ORD)) act = "orders";
   else if (t === nrm(KB_INV)) act = "referrals";
+  else if (t === nrm(KB_WD)) act = "withdraw";
   else if (Object.values(GB_LABELS).some(function (lb) { return t === nrm(lb); })) act = "giftbox";
   else if (t === nrm(KB_LANG)) act = "lang";
   else if (t === nrm(KB_PACKS)) act = "packs";
@@ -1286,6 +1288,7 @@ async function kbRoute(kv, msg, uid, chatId, text) {
   if (act === "support") return { r: await cbk("support") };
   if (act === "orders") return { r: await cbk("orders") };
   if (act === "referrals") return { r: await cbk("referrals") };
+  if (act === "withdraw") return { r: await sendWithdraw(kv, chatId, 0, uid) };
   if (act === "giftbox") return { r: await cbk("giftbox") };
   if (act === "balance") return { r: await send(chatId, tx("balance.text", { balance: usd(await getBal(kv, uid)) }), { reply_markup: rk(await kbMainRows(kv)) }) };
   if (act === "topup") return { r: await sendTopupChoice(kv, chatId, 0) };
@@ -1864,6 +1867,121 @@ const XT_TEXT = {"topup.min": ["Top up", "Amount below the minimum top-up", "htm
 Object.assign(TEXT_DEFS, XT_TEXT);
 const XT_I18N = {"ar": {"topup.min": "❌ الحد الأدنى للشحن هو <b>{min} USDT</b>. اكتب مبلغًا قدره {min} أو أكثر (أو /cancel للتوقف).", "bundle.disc": "🧺 تم تطبيق خصم الحزمة: {pct}% (-{disc}). المبلغ المدفوع: {total}.", "wd.rejected": "❌ <b>طلب السحب #{wid} لم يُوافق عليه.</b>\n\nلم يُمس رصيدك.{addr}\n\nإذا كنت تعتقد أن هذا خطأ، تواصل مع الدعم.", "wd.req_addr": "\nالعنوان في الطلب: <code>{addr}</code>", "wd.approved": "✅ <b>تمت الموافقة على السحب ودفعه</b>\n\nتم إرسال {amount} إلى:\n<code>{addr}</code>\n\nالرصيد الجديد: <b>{balance}</b>", "ref.unlocked": "🎉 <b>انضم 10 أصدقاء عبر رابطك!</b>\nيمكنك الآن الشراء دون الحد الأدنى البالغ $5.", "ref.accepted": "🎁 <b>تم قبول الإحالة!</b>\nالإحالات المقبولة: <b>{ok}</b> (المتاحة: <b>{avail}</b>). استخدمها عبر زر \"الشراء بالإحالات\" في صفحة أي منتج.", "pack.gone": "الحزمة لم تعد متاحة", "buy.activate": "فعّل حسابك أولاً", "err.busy": "المتجر مشغول جدًا الآن. يرجى المحاولة بعد قليل."}, "hi": {"topup.min": "❌ न्यूनतम टॉप अप <b>{min} USDT</b> है। {min} या उससे अधिक राशि लिखें (या रोकने के लिए /cancel)।", "bundle.disc": "🧺 बंडल छूट लागू: {pct}% (−{disc})। कुल भुगतान: {total}।", "wd.rejected": "❌ <b>निकासी अनुरोध #{wid} स्वीकृत नहीं हुआ।</b>\n\nआपका बैलेंस नहीं बदला गया।{addr}\n\nअगर आपको लगता है कि यह गलती है, तो सपोर्ट से संपर्क करें।", "wd.req_addr": "\nअनुरोध में दिया पता: <code>{addr}</code>", "wd.approved": "✅ <b>निकासी स्वीकृत और भुगतान हो गया</b>\n\n{amount} यहाँ भेजा गया:\n<code>{addr}</code>\n\nनया बैलेंस: <b>{balance}</b>", "ref.unlocked": "🎉 <b>आपके लिंक से 10 दोस्त जुड़ गए!</b>\nअब आप $5 की न्यूनतम सीमा के बिना खरीद सकते हैं।", "ref.accepted": "🎁 <b>रेफ़रल स्वीकृत!</b>\nस्वीकृत रेफ़रल: <b>{ok}</b> (उपलब्ध: <b>{avail}</b>)। किसी भी उत्पाद पेज पर \"रेफ़रल से खरीदें\" बटन से इन्हें इस्तेमाल करें।", "pack.gone": "पैक अब उपलब्ध नहीं है", "buy.activate": "पहले अपना खाता सक्रिय करें", "err.busy": "स्टोर अभी बहुत व्यस्त है। कृपया थोड़ी देर बाद कोशिश करें।"}, "ru": {"topup.min": "❌ Минимальное пополнение — <b>{min} USDT</b>. Введите сумму {min} или больше (или /cancel, чтобы остановиться).", "bundle.disc": "🧺 Применена скидка на набор: {pct}% (−{disc}). Итого оплачено: {total}.", "wd.rejected": "❌ <b>Заявка на вывод #{wid} не одобрена.</b>\n\nВаш баланс не изменён.{addr}\n\nЕсли вы считаете, что это ошибка, напишите в поддержку.", "wd.req_addr": "\nАдрес в заявке: <code>{addr}</code>", "wd.approved": "✅ <b>Вывод одобрен и выплачен</b>\n\n{amount} отправлено на:\n<code>{addr}</code>\n\nНовый баланс: <b>{balance}</b>", "ref.unlocked": "🎉 <b>10 друзей присоединились по вашей ссылке!</b>\nТеперь вы можете покупать без минимального баланса $5.", "ref.accepted": "🎁 <b>Реферал принят!</b>\nОдобренные рефералы: <b>{ok}</b> (доступно: <b>{avail}</b>). Используйте их кнопкой «Купить за рефералы» на странице любого товара.", "pack.gone": "Набор больше недоступен", "buy.activate": "Сначала активируйте аккаунт", "err.busy": "Магазин сейчас очень загружен. Попробуйте, пожалуйста, чуть позже."}, "fr": {"topup.min": "❌ Le rechargement minimum est de <b>{min} USDT</b>. Saisissez un montant de {min} ou plus (ou /cancel pour arrêter).", "bundle.disc": "🧺 Remise pack appliquée : {pct}% (−{disc}). Total payé : {total}.", "wd.rejected": "❌ <b>La demande de retrait #{wid} n'a pas été approuvée.</b>\n\nVotre solde n'a pas été touché.{addr}\n\nSi vous pensez qu'il s'agit d'une erreur, contactez le support.", "wd.req_addr": "\nAdresse indiquée sur la demande : <code>{addr}</code>", "wd.approved": "✅ <b>Retrait approuvé et payé</b>\n\n{amount} a été envoyé à :\n<code>{addr}</code>\n\nNouveau solde : <b>{balance}</b>", "ref.unlocked": "🎉 <b>10 amis ont rejoint avec votre lien !</b>\nVous pouvez maintenant acheter sans le minimum de $5.", "ref.accepted": "🎁 <b>Parrainage accepté !</b>\nParrainages approuvés : <b>{ok}</b> (disponibles : <b>{avail}</b>). Utilisez-les avec le bouton « Acheter avec parrainages » sur la page d'un produit.", "pack.gone": "Pack plus disponible", "buy.activate": "Activez d'abord votre compte", "err.busy": "La boutique est très occupée en ce moment. Réessayez dans un instant."}};
 Object.keys(XT_I18N).forEach(function (l) { if (!I18N[l]) return; if (!I18N[l].S) I18N[l].S = {}; Object.assign(I18N[l].S, XT_I18N[l]); });
+// ---------- Complete 5-language audit patch (Stats, Gift Box, Top-up Crypto, Bundles, Coupons, Restock, Toasts) ----------
+const AUDIT_S = {
+  ar: { "menu.stats": "📊 إحصائيات المتجر" },
+  hi: { "menu.stats": "📊 स्टोर आँकड़े" },
+  ru: { "menu.stats": "📊 Статистика" },
+  fr: { "menu.stats": "📊 Statistiques" }
+};
+const AUDIT_L = {
+  ar: [
+    ["🎁 Gift Box", "🎁 صندوق الهدية", "w"],
+    ["Gemini Activation", "تفعيل Gemini", "w"],
+    ["💳 <b>Top up with Crypto</b>", "💳 <b>الشحن بالعملات الرقمية</b>", "f"],
+    ["📊 <b>Store Stats</b>", "📊 <b>إحصائيات المتجر</b>", "f"],
+    ["No stats yet.", "لا توجد إحصائيات بعد.", "f"],
+    ["🛒 Total sold:", "🛒 إجمالي المبيعات:", "f"],
+    ["👥 Users:", "👥 المستخدمون:", "f"],
+    ["⭐ Rating:", "⭐ التقييم:", "f"],
+    ["No ratings yet", "لا توجد تقييمات بعد", "f"],
+    ["📦 Manual orders:", "📦 الطلبات اليدوية:", "f"],
+    ["✅ Delivered orders:", "✅ الطلبات المُسلّمة:", "f"],
+    ["⏳ Pending orders:", "⏳ الطلبات قيد الانتظار:", "f"],
+    ["🔔 Good news! <b>{a}</b> is back in stock.", "🔔 خبر سار! <b>{a}</b> متوفر الآن في المخزون.", "w"],
+    ["🛍 Open product", "🛍 عرض المنتج", "w"],
+    ["🔔 Notify me when back in stock", "🔔 أبلغني عند التوفر", "w"],
+    ["🔔 We'll message you when it's back.", "🔔 سنراسلك فور توفر المنتج مجدداً.", "w"],
+    ["🏷 Have a coupon?", "🏷 لديك كوبون خصم؟", "w"],
+    ["🏷 Discount applied: {n}% off.", "🏷 تم تطبيق الخصم: {n}%.", "f"],
+    ["✅ Pay {a}", "✅ ادفع {a}", "w"],
+    ["🛍 Choose second product", "🛍 اختر المنتج الثاني", "w"],
+    ["🗑 Clear bundle", "🗑 تفريغ الحزمة", "w"],
+    ["Bundle cleared", "تم تفريغ الحزمة", "w"],
+    ["Cancelled", "تم الإلغاء", "w"],
+    ["The store is under maintenance. We'll be back soon.", "المتجر تحت الصيانة حالياً. سنعود قريباً.", "w"]
+  ],
+  hi: [
+    ["🎁 Gift Box", "🎁 गिफ्ट बॉक्स", "w"],
+    ["Gemini Activation", "Gemini एक्टिवेशन", "w"],
+    ["💳 <b>Top up with Crypto</b>", "💳 <b>क्रिप्टो से टॉप अप</b>", "f"],
+    ["📊 <b>Store Stats</b>", "📊 <b>स्टोर आँकड़े</b>", "f"],
+    ["No stats yet.", "अभी कोई आँकड़े नहीं हैं।", "f"],
+    ["🛒 Total sold:", "🛒 कुल बिक्री:", "f"],
+    ["👥 Users:", "👥 उपयोगकर्ता:", "f"],
+    ["⭐ Rating:", "⭐ रेटिंग:", "f"],
+    ["No ratings yet", "अभी कोई रेटिंग नहीं", "f"],
+    ["📦 Manual orders:", "📦 मैनुअल ऑर्डर:", "f"],
+    ["✅ Delivered orders:", "✅ डिलीवर ऑर्डर:", "f"],
+    ["⏳ Pending orders:", "⏳ लंबित ऑर्डर:", "f"],
+    ["🔔 Good news! <b>{a}</b> is back in stock.", "🔔 खुशखबरी! <b>{a}</b> फिर से स्टॉक में आ गया है।", "w"],
+    ["🛍 Open product", "🛍 उत्पाद देखें", "w"],
+    ["🔔 Notify me when back in stock", "🔔 स्टॉक आने पर सूचित करें", "w"],
+    ["🔔 We'll message you when it's back.", "🔔 स्टॉक आते ही हम आपको संदेश भेजेंगे।", "w"],
+    ["🏷 Have a coupon?", "🏷 कूपन कोड है?", "w"],
+    ["🏷 Discount applied: {n}% off.", "🏷 छूट लागू: {n}% की बचत।", "f"],
+    ["✅ Pay {a}", "✅ भुगतान करें {a}", "w"],
+    ["🛍 Choose second product", "🛍 दूसरा उत्पाद चुनें", "w"],
+    ["🗑 Clear bundle", "🗑 बंडल साफ़ करें", "w"],
+    ["Bundle cleared", "बंडल साफ़ किया गया", "w"],
+    ["Cancelled", "रद्द किया गया", "w"],
+    ["The store is under maintenance. We'll be back soon.", "स्टोर अभी मेंटेनेंस में है। हम जल्द लौटेंगे।", "w"]
+  ],
+  ru: [
+    ["🎁 Gift Box", "🎁 Подарочный бокс", "w"],
+    ["Gemini Activation", "Активация Gemini", "w"],
+    ["💳 <b>Top up with Crypto</b>", "💳 <b>Пополнение криптовалютой</b>", "f"],
+    ["📊 <b>Store Stats</b>", "📊 <b>Статистика магазина</b>", "f"],
+    ["No stats yet.", "Статистики пока нет.", "f"],
+    ["🛒 Total sold:", "🛒 Всего продано:", "f"],
+    ["👥 Users:", "👥 Пользователи:", "f"],
+    ["⭐ Rating:", "⭐ Рейтинг:", "f"],
+    ["No ratings yet", "Оценок пока нет", "f"],
+    ["📦 Manual orders:", "📦 Ручные заказы:", "f"],
+    ["✅ Delivered orders:", "✅ Доставлено заказов:", "f"],
+    ["⏳ Pending orders:", "⏳ Заказы в ожидании:", "f"],
+    ["🔔 Good news! <b>{a}</b> is back in stock.", "🔔 Хорошие новости! <b>{a}</b> снова в наличии.", "w"],
+    ["🛍 Open product", "🛍 Открыть товар", "w"],
+    ["🔔 Notify me when back in stock", "🔔 Уведомить о поступлении", "w"],
+    ["🔔 We'll message you when it's back.", "🔔 Мы напишем вам, когда товар появится.", "w"],
+    ["🏷 Have a coupon?", "🏷 Есть купон?", "w"],
+    ["🏷 Discount applied: {n}% off.", "🏷 Скидка применена: -{n}%.", "f"],
+    ["✅ Pay {a}", "✅ Оплатить {a}", "w"],
+    ["🛍 Choose second product", "🛍 Выбрать второй товар", "w"],
+    ["🗑 Clear bundle", "🗑 Очистить набор", "w"],
+    ["Bundle cleared", "Набор очищен", "w"],
+    ["Cancelled", "Отменено", "w"],
+    ["The store is under maintenance. We'll be back soon.", "Магазин на техническом обслуживании. Скоро вернёмся.", "w"]
+  ],
+  fr: [
+    ["🎁 Gift Box", "🎁 Boîte Cadeau", "w"],
+    ["Gemini Activation", "Activation Gemini", "w"],
+    ["💳 <b>Top up with Crypto</b>", "💳 <b>Recharger en Crypto</b>", "f"],
+    ["📊 <b>Store Stats</b>", "📊 <b>Statistiques de la boutique</b>", "f"],
+    ["No stats yet.", "Aucune statistique pour le moment.", "f"],
+    ["🛒 Total sold:", "🛒 Total vendu :", "f"],
+    ["👥 Users:", "👥 Utilisateurs :", "f"],
+    ["⭐ Rating:", "⭐ Note :", "f"],
+    ["No ratings yet", "Aucune note pour l'instant", "f"],
+    ["📦 Manual orders:", "📦 Commandes manuelles :", "f"],
+    ["✅ Delivered orders:", "✅ Commandes livrées :", "f"],
+    ["⏳ Pending orders:", "⏳ Commandes en attente :", "f"],
+    ["🔔 Good news! <b>{a}</b> is back in stock.", "🔔 Bonne nouvelle ! <b>{a}</b> est de nouveau en stock.", "w"],
+    ["🛍 Open product", "🛍 Voir le produit", "w"],
+    ["🔔 Notify me when back in stock", "🔔 Me prévenir du retour en stock", "w"],
+    ["🔔 We'll message you when it's back.", "🔔 Nous vous préviendrons dès son retour.", "w"],
+    ["🏷 Have a coupon?", "🏷 Vous avez un code promo ?", "w"],
+    ["🏷 Discount applied: {n}% off.", "🏷 Remise appliquée : -{n}%.", "f"],
+    ["✅ Pay {a}", "✅ Payer {a}", "w"],
+    ["🛍 Choose second product", "🛍 Choisir le 2e produit", "w"],
+    ["🗑 Clear bundle", "🗑 Vider le pack", "w"],
+    ["Bundle cleared", "Pack vidé", "w"],
+    ["Cancelled", "Annulé", "w"],
+    ["The store is under maintenance. We'll be back soon.", "La boutique est en maintenance. Nous revenons bientôt.", "w"]
+  ]
+};
+Object.keys(AUDIT_S).forEach(function (l) { if (I18N[l] && I18N[l].S) Object.assign(I18N[l].S, AUDIT_S[l]); });
+Object.keys(AUDIT_L).forEach(function (l) { if (I18N[l] && Array.isArray(I18N[l].L)) AUDIT_L[l].forEach(function (r) { I18N[l].L.push(r); }); });
 function topupBotName() { return String(TOPUP_BOT || "").replace(/^@/, "").trim(); }
 async function tpAllowed(kv, which) {
   const c = await getConfig(kv);
@@ -1929,7 +2047,7 @@ function trRender(lang, key, vars) {
   const d = I18N[lang]; if (!d) return null;
   let k2 = key;
   if (key === "topup.ask_ref" || key === "topup.short_ref") {
-    const crypto = PM.bep20 || PM.solana || PM.btc;
+    const crypto = PM.bep20 || PM.solana || PM.btc || PM.eth || PM.trx;
     if (crypto && PM.binance) k2 = key + ".b"; else if (crypto) k2 = key + ".c";
   }
   let t = (TXO_L && TXO_L[lang] && typeof TXO_L[lang][key] === "string" && TXO_L[lang][key].trim()) ? TXO_L[lang][key] : d.S[k2];
@@ -1941,7 +2059,7 @@ function trRender(lang, key, vars) {
       if (nM === 0) return ""; const ph = payPhrase(lang);
       return d.topline.replace("{ph}", ph && ph !== "Binance Pay" ? ph : "Binance (USDT)") + "\n";
     }
-    if (key === "topup.info" && k === "warn") return (PM.bep20 || PM.solana || PM.btc) ? d.warn2 : d.warn1;
+    if (key === "topup.info" && k === "warn") return (PM.bep20 || PM.solana || PM.btc || PM.eth || PM.trx) ? d.warn2 : d.warn1;
     if (vars[k] === undefined) return m;
     return trVar(lang, String(vars[k]));
   });
@@ -1977,7 +2095,6 @@ function trMarkup(mk, lang) {
   return walk(mk);
 }
 async function langOf(id) {
-  try { const ac = ADMC.get(String(id)); if (ac && ac.a && Date.now() - ac.t < 120000) return "en"; } catch (e) { }
   try {
     const n = Number(id); if (!(n > 0)) return "en";
     const k = String(n); const c = LANGC.get(k);
@@ -2019,7 +2136,7 @@ async function i18nPayload(method, payload) {
 }
 function langPickerText() { return "🌐 <b>Choose your language · اختر لغتك</b>"; }
 function langPickerKb() { return kb([[btn("🇬🇧 English", "lang:en", "")], [btn("🇪🇬 العربية", "lang:ar", "")], [btn("🇮🇳 हिन्दी", "lang:hi", "")], [btn("🇷🇺 Русский", "lang:ru", "")], [btn("🇫🇷 Français", "lang:fr", "")], [btn(tx("btn.back"), "menu")]]); }
-function sendLangPicker(chatId) { return tg("sendMessage", { chat_id: chatId, text: langPickerText(), parse_mode: "HTML", reply_markup: langPickerKb(), _nt: 1 }); }
+function sendLangPicker(chatId) { return tg("sendMessage", { chat_id: chatId, text: langPickerText(), parse_mode: "HTML", reply_markup: langPickerKb() }); }
 async function setLang(kv, uid, l) {
   const k = "uinfo:" + uid; const cur = (await jget(kv, k, null)) || { fn: "", ln: "", un: "", first: Date.now() };
   const prev = { l: cur.l || "", nu: !!cur.nu };
@@ -2325,14 +2442,14 @@ async function sendTopupInfo(kv, chatId, mid, rkm) {
   if (__tpBank) rowsNet.push([btn(tx("tp.bank"), "tp_go_bank")]);
   if (__tpCard) rowsNet.push([btn(tx("tp.card"), "tp_go_card")]);
   const body = parts.length === 0 ? tx("tp.title") : ((parts.length === 1 && rowsNet.length) ? "\ud83d\udcb3 <b>Top up with Crypto</b>" + parts[0] : parts.join(""));
-  const rowsT = rowsNet.concat([[btn(tx("btn.submit_topup"), "topup_start")]]);
+  const rowsT = parts.length > 0 ? rowsNet.concat([[btn(tx("btn.submit_topup"), "topup_start")]]) : rowsNet.slice();
   if (PM.guide && (PM.bep20 || PM.solana || PM.btc || PM.eth || PM.trx)) rowsT.push([btn(tx("btn.howtopay"), "howtopay")]);
   rowsT.push([btn(tx("btn.main_menu"), "menu")]);
   return editOrSend(chatId, mid, body, { reply_markup: rkm || kb(rowsT) });
 }
 async function sendOrders(kv, chatId, uid, mid) {
   const orders = await jget(kv, "orders:" + uid, []);
-  if (!orders.length) return editOrSend(chatId, mid, tx("orders.empty"), { reply_markup: kb([[btn(tx("menu.products"), "catalog")]]) });
+  if (!orders.length) return editOrSend(chatId, mid, tx("orders.empty"), { reply_markup: kb([[btn(tx("menu.products"), "catalog")], [btn(tx("btn.main_menu"), "menu")]]) });
   let txt = tx("orders.title");
   for (const o of orders.slice(0, 10)) {
     if (o.manual) {
@@ -2816,7 +2933,7 @@ async function handleCallback(update, kv) {
     try { await tg("deleteMessage", { chat_id: chatId, message_id: mid }); } catch (e) { }
     await answerCb(cb.id); return;
   }
-  try { const lc = LANGC.get(String(uid)); if (CBL.size > 500) CBL.clear(); CBL.set(String(cb.id), lc ? lc.l : "en"); } catch (e) { }
+  try { const __cl = await langOf(uid); if (CBL.size > 500) CBL.clear(); CBL.set(String(cb.id), __cl || "en"); } catch (e) { }
   if (data === "langmenu") { await answerCb(cb.id); return sendLangPicker(chatId); }
   if (data.indexOf("lang:") === 0) {
     const nl = data.slice(5);
@@ -2855,6 +2972,44 @@ async function handleCallback(update, kv) {
   if (data === "topup") { await answerCb(cb.id); return sendTopupChoice(kv, chatId, mid); }
   if (data === "topup_crypto") { await answerCb(cb.id); return sendTopupInfo(kv, chatId, mid); }
   if (data === "tp_go_bank" || data === "tp_go_card") { const __w = data === "tp_go_bank" ? "bank" : "card"; await answerCb(cb.id); if (!(await tpAllowed(kv, __w))) return sendTopupChoice(kv, chatId, mid); return sendTopupBotLink(chatId, __w); }
+  if (data === "withdraw") { await answerCb(cb.id); return sendWithdraw(kv, chatId, mid, uid); }
+  if (data === "wd_start") {
+    await answerCb(cb.id);
+    if (!(await wdReady(kv))) return editOrSend(chatId, mid, tx("wd.off"), { reply_markup: kb([[btn(tx("btn.main_menu"), "menu")]]) });
+    if (await wdPending(kv, uid)) return editOrSend(chatId, mid, tx("wd.already"), { reply_markup: kb([[btn(tx("btn.main_menu"), "menu")]]) });
+    const cW = await wdCap(kv, uid);
+    if (cW.cap < WD_MIN_CENTS) return editOrSend(chatId, mid, tx("wd.low", { min: usd(WD_MIN_CENTS) }), { reply_markup: kb([[btn(tx("btn.main_menu"), "menu")]]) });
+    await kv.put("state:" + uid, JSON.stringify({ step: "wd_amount" }));
+    return editOrSend(chatId, mid, tx("wd.ask_amount", { cap: usd(cW.cap), min: usd(WD_MIN_CENTS) }), { reply_markup: kb([[btn(tx("btn.cancel"), "cancel")]]) });
+  }
+  if (data === "wd_send") {
+    await answerCb(cb.id);
+    if (!(await wdReady(kv))) return editOrSend(chatId, mid, tx("wd.off"), { reply_markup: kb([[btn(tx("btn.main_menu"), "menu")]]) });
+    const stW = await jget(kv, "state:" + uid, null);
+    if (!stW || stW.step !== "wd_confirm" || !(stW.amount_cents >= WD_MIN_CENTS) || !stW.addr) {
+      return sendWithdraw(kv, chatId, mid, uid);
+    }
+    if (await wdPending(kv, uid)) { await kv.delete("state:" + uid); return editOrSend(chatId, mid, tx("wd.already"), { reply_markup: kb([[btn(tx("btn.main_menu"), "menu")]]) }); }
+    const cW2 = await wdCap(kv, uid);
+    if (stW.amount_cents > cW2.cap) { await kv.delete("state:" + uid); return editOrSend(chatId, mid, tx("wd.over", { cap: usd(cW2.cap) }), { reply_markup: kb([[btn(tx("btn.main_menu"), "menu")]]) }); }
+    await kv.put("state:" + uid, JSON.stringify({ step: "wd_submitting" }));
+    try {
+      const ins = await kv.__sql("INSERT INTO withdrawals(uid, amount_cents, address, status, ts, decided, note) VALUES(?1,?2,?3,'pending',?4,0,'')", String(uid), stW.amount_cents, String(stW.addr), Date.now());
+      const widRow = await kv.__sqlAll("SELECT id FROM withdrawals WHERE uid=?1 AND status='pending' ORDER BY id DESC LIMIT 1", String(uid));
+      const newWid = (widRow && widRow.results && widRow.results[0] && widRow.results[0].id) || (ins && ins.meta && ins.meta.last_row_id) || 0;
+      await kv.delete("state:" + uid);
+      await wdBump(kv);
+      await logEvent(kv, "Withdrawal #" + newWid + " requested: " + usd(stW.amount_cents) + " by " + uid + " -> " + stW.addr);
+      await editOrSend(chatId, mid, tx("wd.done", { id: String(newWid), amount: usd(stW.amount_cents), addr: esc(stW.addr) }), { reply_markup: kb([[btn(tx("btn.main_menu"), "menu")]]) });
+      await sendAdmins(kv, "💸 <b>New withdrawal request #" + newWid + "</b>\n\nBuyer: <code>" + uid + "</code>\nAmount: <b>" + usd(stW.amount_cents) + "</b>\nAddress:\n<code>" + esc(stW.addr) + "</code>", {
+        reply_markup: kb([[btn("✅ Approve", "wd_ap:" + newWid, "success"), btn("❌ Reject", "wd_rj:" + newWid, "danger")]])
+      });
+    } catch (e) {
+      await kv.delete("state:" + uid);
+      return editOrSend(chatId, mid, tx("err.busy"), { reply_markup: kb([[btn(tx("btn.main_menu"), "menu")]]) });
+    }
+    return;
+  }
   if (data.indexOf("wd_ap:") === 0 || data.indexOf("wd_rj:") === 0) {
     if (!(await isAdmin(kv, uid))) return answerCb(cb.id, "Admin only");
     await answerCb(cb.id);
@@ -3131,9 +3286,14 @@ async function handleMessage(update, kv) {
     const mR = /^(?:\/start(?:@\w+)?\s+)?REF710$/i.exec(text);
     if (mR) {
       let lgR = "en"; try { lgR = (await langOf(uid)) || "en"; } catch (e) { }
-      const tR = lgR === "ar"
-        ? "\uD83C\uDF89 <b>\u0645\u0628\u0631\u0648\u0643!</b> \u0644\u0642\u062F \u062D\u0635\u0644\u062A \u0639\u0644\u0649 <b>1 \u0625\u062D\u0627\u0644\u0629</b>\u060C \u0623\u0646\u062A \u0648\u0635\u062F\u064A\u0642\u0643.\n\u0642\u0645 \u0628\u0627\u0644\u0634\u062D\u0646 \u0623\u0648 \u0628\u062F\u0639\u0648\u0629 \u0627\u0644\u0623\u0635\u062F\u0642\u0627\u0621 \u0644\u0644\u0627\u0633\u062A\u0641\u0627\u062F\u0629 \u0623\u0643\u062B\u0631."
-        : "\uD83C\uDF89 <b>Congratulations!</b> You got <b>1 referral</b>, you and your friend.\nTop up or invite friends to benefit even more.";
+      const ref710Map = {
+        ar: "🎉 <b>مبروك!</b> لقد حصلت على <b>1 إحالة</b>، أنت وصديقك.\nقم بالشحن أو بدعوة الأصدقاء للاستفادة أكثر.",
+        fr: "🎉 <b>Félicitations !</b> Vous avez reçu <b>1 parrainage</b>, vous et votre ami.\nRechargez ou invitez des amis pour en profiter encore plus.",
+        ru: "🎉 <b>Поздравляем!</b> Вы получили <b>1 реферала</b> — вы и ваш друг.\nПополните баланс или пригласите друзей, чтобы получить ещё больше.",
+        hi: "🎉 <b>बधाई हो!</b> आपको और आपके दोस्त को <b>1 रेफ़रल</b> मिला है।\nअधिक लाभ के लिए टॉप अप करें या दोस्तों को इनवाइट करें।",
+        en: "🎉 <b>Congratulations!</b> You got <b>1 referral</b>, you and your friend.\nTop up or invite friends to benefit even more."
+      };
+      const tR = ref710Map[lgR] || ref710Map.en;
       await send(chatId, tR, { reply_markup: kb([[btn(tx("btn.invite_friends"), "referrals")], [btn(tx("menu.topup"), "topup")]]) });
       if (!/^\/start/i.test(text)) return;
     }
@@ -3825,25 +3985,61 @@ async function checkForceJoin(update, kv) {
     }
     const cb = update.callback_query;
     const chatId = cb ? cb.message.chat.id : (update.message ? update.message.chat.id : null);
+    const ul = await langOf(from.id);
+    const FJ_T = {
+      ar: {
+        ok: "✅ تم التحقق بنجاح!",
+        msg: "📢 <b>للدخول إلى المتجر، يرجى الاشتراك في القنوات التالية أولاً:</b>\n\nبعد الاشتراك اضغط على زر <b>✅ تم الاشتراك</b> بالأسفل 👇",
+        btn: "✅ تم الاشتراك — فتح المتجر",
+        need: "اشترك في القنوات أولاً"
+      },
+      fr: {
+        ok: "✅ Vérifié !",
+        msg: "📢 <b>Veuillez rejoindre nos chaînes officielles pour accéder à la boutique :</b>\n\nAprès avoir rejoint, appuyez sur <b>✅ J'ai rejoint</b> ci-dessous 👇",
+        btn: "✅ J'ai rejoint — Ouvrir la boutique",
+        need: "Veuillez d'abord rejoindre les chaînes"
+      },
+      ru: {
+        ok: "✅ Подтверждено!",
+        msg: "📢 <b>Подпишитесь на официальные каналы, чтобы открыть магазин:</b>\n\nПосле подписки нажмите <b>✅ Я подписался</b> ниже 👇",
+        btn: "✅ Я подписался — Открыть магазин",
+        need: "Сначала подпишитесь на каналы"
+      },
+      hi: {
+        ok: "✅ सत्यापित!",
+        msg: "📢 <b>स्टोर खोलने के लिए कृपया हमारे आधिकारिक चैनल से जुड़ें:</b>\n\nजुड़ने के बाद नीचे <b>✅ जुड़ गया</b> बटन दबाएँ 👇",
+        btn: "✅ जुड़ गया — स्टोर खोलें",
+        need: "कृपया पहले चैनल से जुड़ें"
+      },
+      en: {
+        ok: "✅ Verified!",
+        msg: "📢 <b>Please join our official channel(s) to unlock the store:</b>\n\nAfter joining, tap <b>✅ I Joined</b> below 👇",
+        btn: "✅ I Joined — Open Store",
+        need: "Please join the channel(s) first"
+      }
+    }[ul] || {
+      ok: "✅ Verified!",
+      msg: "📢 <b>Please join our official channel(s) to unlock the store:</b>\n\nAfter joining, tap <b>✅ I Joined</b> below 👇",
+      btn: "✅ I Joined — Open Store",
+      need: "Please join the channel(s) first"
+    };
     if (!missing.length) {
       if (cb && cb.data === "fj_check") {
-        await answerCb(cb.id, "✅ Verified!");
-        await sendMainMenu(kv, chatId, cb.message.message_id);
+        await answerCb(cb.id, FJ_T.ok);
+        if (PM.kbm) await kbSendHome(kv, chatId, from.id);
+        else await editOrSend(chatId, cb.message.message_id, await welcomeText(kv), { reply_markup: mainMenu() });
         return true;
       }
       return false;
     }
-    const ul = await langOf(from.id);
-    const msg = ul === "ar"
-      ? "📢 <b>للدخول إلى المتجر، يرجى الاشتراك في القنوات التالية أولاً:</b>\n\nبعد الاشتراك اضغط على زر <b>✅ تم الاشتراك</b> بالأسفل 👇"
-      : "📢 <b>Please join our official channel(s) to unlock the store:</b>\n\nAfter joining, tap <b>✅ I Joined</b> below 👇";
+    const msg = FJ_T.msg;
     const rows = missing.map(function (ch) {
       const u = ch.url || (String(ch.chat_id).startsWith("@") ? ("https://t.me/" + String(ch.chat_id).slice(1)) : "");
       return [{ text: "📢 " + (ch.title || ch.chat_id), url: u || "https://t.me/" }];
     });
-    rows.push([btn(ul === "ar" ? "✅ تم الاشتراك — فتح المتجر" : "✅ I Joined — Open Store", "fj_check", "success")]);
+    rows.push([btn(FJ_T.btn, "fj_check", "success")]);
     if (cb) {
-      await answerCb(cb.id, ul === "ar" ? "اشترك في القنوات أولاً" : "Please join the channel(s) first");
+      await answerCb(cb.id, FJ_T.need);
       await editOrSend(chatId, cb.message.message_id, msg, { _nt: 1, reply_markup: kb(rows) });
     } else if (chatId) {
       await send(chatId, msg, { _nt: 1, reply_markup: kb(rows) });
@@ -3853,7 +4049,8 @@ async function checkForceJoin(update, kv) {
 }
 async function handleUpdate(update, kv) {
   try { ACTOR_UID = update.callback_query ? update.callback_query.from.id : (update.message && update.message.from ? update.message.from.id : null); } catch (e) { ACTOR_UID = null; }
-  try { const __pk = ["maint", "admin", "banned", "users", "config", "statcfg", "catmode", "catcache", "texts", "feat"]; if (ACTOR_UID) { __pk.push("bal:" + ACTOR_UID); __pk.push("uinfo:" + ACTOR_UID); } await kv.prefetch(__pk); } catch (e) { }
+  try { const __pk = ["maint", "admin", "banned", "users", "config", "statcfg", "catmode", "catcache", "texts", "texts_lang", "feat"]; if (ACTOR_UID) { __pk.push("bal:" + ACTOR_UID); __pk.push("uinfo:" + ACTOR_UID); } await kv.prefetch(__pk); } catch (e) { }
+  if (ACTOR_UID) { try { await langOf(ACTOR_UID); } catch (e) { } }
   try { await loadPM(kv); } catch (e) { }
   if (await checkForceJoin(update, kv)) return;
   try {
