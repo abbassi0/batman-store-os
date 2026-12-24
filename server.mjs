@@ -163,24 +163,32 @@ server.listen(PORT, HOST, () => {
   console.log(`[Gemini Store VPS] Cron interval: ${CRON_INTERVAL_MS / 1000}s`);
   setInterval(runScheduledTick, CRON_INTERVAL_MS);
 
-  // Auto-register Telegram Webhook cleanly on boot when AUTO_SET_WEBHOOK=1
+  // Auto-register Telegram Webhook cleanly on boot when AUTO_SET_WEBHOOK=1 (reads active DB token first!)
   if (
     process.env.AUTO_SET_WEBHOOK === "1" &&
-    process.env.BOT_TOKEN &&
     process.env.WEBHOOK_SECRET &&
     process.env.PUBLIC_URL &&
     process.env.PUBLIC_URL.startsWith("https://") &&
     !process.env.PUBLIC_URL.includes("PENDING_ORACLE_IP")
   ) {
     const whUrl = `${process.env.PUBLIC_URL.replace(/\/+$/, "")}/webhook/${process.env.WEBHOOK_SECRET}`;
-    fetch(`https://api.telegram.org/bot${process.env.BOT_TOKEN}/setWebhook`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ url: whUrl, secret_token: process.env.WEBHOOK_SECRET, max_connections: 100 }),
-    })
-      .then((r) => r.json())
-      .then((j) => console.log("[Gemini Store VPS] Auto setWebhook:", j && j.ok ? "OK" : JSON.stringify(j)))
-      .catch((e) => console.warn("[Gemini Store VPS] Auto setWebhook error:", e && e.message ? e.message : e));
+    storeDb.prepare("SELECT value FROM kv WHERE key = ?1").bind("bot_runtime_cfg").first()
+      .then((rtRow) => {
+        let activeTok = process.env.BOT_TOKEN || "";
+        try {
+          const rt = rtRow && rtRow.value ? JSON.parse(rtRow.value) : null;
+          if (rt && rt.bot_token && String(rt.bot_token).includes(":")) activeTok = String(rt.bot_token).trim();
+        } catch {}
+        if (!activeTok || !activeTok.includes(":")) return;
+        return fetch(`https://api.telegram.org/bot${activeTok}/setWebhook`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ url: whUrl, secret_token: process.env.WEBHOOK_SECRET, max_connections: 100 }),
+        })
+          .then((r) => r.json())
+          .then((j) => console.log("[Store VPS] Auto setWebhook:", j && j.ok ? "OK" : JSON.stringify(j)));
+      })
+      .catch((e) => console.warn("[Store VPS] Auto setWebhook error:", e && e.message ? e.message : e));
 
     // Also re-register webhooks for any active Multi-Bot instances saved in config
     storeDb.prepare("SELECT value FROM kv WHERE key = ?1").bind("config").first()
@@ -197,12 +205,33 @@ server.listen(PORT, HOST, () => {
             body: JSON.stringify({ url: bUrl, secret_token: process.env.WEBHOOK_SECRET, max_connections: 100 }),
           })
             .then((r) => r.json())
-            .then((j) => console.log(`[Gemini Store VPS] Multi-Bot @${b.username || b.id} setWebhook:`, j && j.ok ? "OK" : JSON.stringify(j)))
+            .then((j) => console.log(`[Store VPS] Multi-Bot @${b.username || b.id} setWebhook:`, j && j.ok ? "OK" : JSON.stringify(j)))
             .catch(() => {});
         }
       })
       .catch(() => {});
   }
+
+  // Built-in 4-minute cross-ping keep-alive mesh (prevents Render 15-min Free Tier spin-down & 502 Bad Gateway!)
+  const keepUrls = Array.from(new Set([
+    process.env.PUBLIC_URL ? `${process.env.PUBLIC_URL.replace(/\/+$/, "")}/health` : "",
+    "https://gemini-store-os.onrender.com/health",
+    "https://batman-store-os.onrender.com/health",
+  ].filter((u) => u && u.startsWith("https://"))));
+  if (keepUrls.length) {
+    setInterval(() => {
+      for (const ku of keepUrls) {
+        fetch(ku, { method: "GET", headers: { "user-agent": "StoreOS-KeepAlive/1.0" } }).catch(() => {});
+      }
+    }, 4 * 60 * 1000);
+  }
+});
+
+process.on("unhandledRejection", (err) => {
+  console.error("[UnhandledRejection]", err && err.stack ? err.stack : err);
+});
+process.on("uncaughtException", (err) => {
+  console.error("[UncaughtException]", err && err.stack ? err.stack : err);
 });
 
 process.on("SIGINT", () => {

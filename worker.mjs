@@ -3412,7 +3412,7 @@ async function handleMessage(update, kv) {
     return rw2;
   }
 
-  if (text === "/language") { if (await isAdmin(kv, uid)) return send(chatId, "Admins use English. The language option is for customers."); return sendLangPicker(chatId); }
+  if (text === "/language") return sendLangPicker(chatId);
   if (text === "/cancel") {
     await kv.delete("state:" + uid);
     return send(chatId, "✅ Operation cancelled.", { reply_markup: await mmk(kv) });
@@ -8411,6 +8411,8 @@ export default {
           await handleUpdate(update, env.STORE_KV);
           await maybeAutoApprove(env.STORE_KV);
         } catch (e) {
+          console.error("[Webhook Error]", e && e.stack ? e.stack : e);
+          try { await env.STORE_KV.put("dbg:last_err", JSON.stringify({ at: Date.now(), msg: String(e && e.message || e).slice(0, 240) })); } catch (e2) { }
           if (/KV|limit|429|exceed|quota/i.test(String(e && e.message || e))) try {
             const cid = update.message ? update.message.chat.id : update.callback_query ? update.callback_query.message.chat.id : null;
             if (update.callback_query) await tg("answerCallbackQuery", { callback_query_id: update.callback_query.id, text: tx("err.busy"), show_alert: true });
