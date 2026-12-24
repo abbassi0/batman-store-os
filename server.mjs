@@ -71,10 +71,20 @@ if (process.env.OWNER_ADMIN_ID && /^\d+$/.test(process.env.OWNER_ADMIN_ID.trim()
   }
 }
 
+const MAX_BODY_BYTES = 10 * 1024 * 1024;
 function readRawBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
-    req.on("data", (chunk) => chunks.push(chunk));
+    let totalBytes = 0;
+    req.on("data", (chunk) => {
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_BODY_BYTES) {
+        req.destroy();
+        reject(new Error("Request body too large"));
+        return;
+      }
+      chunks.push(chunk);
+    });
     req.on("end", () => resolve(Buffer.concat(chunks)));
     req.on("error", reject);
   });
@@ -135,11 +145,18 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-// 4. Built-in Cron Scheduler (replaces Cloudflare Workers Cron Triggers)
+server.requestTimeout = 30000;
+server.headersTimeout = 15000;
+server.keepAliveTimeout = 65000;
+
+// 4. Built-in Cron Scheduler with 90s anti-hang watchdog
 let cronRunning = false;
+let cronStartedAt = 0;
 async function runScheduledTick() {
-  if (cronRunning || typeof worker.scheduled !== "function") return;
+  if (cronRunning && Date.now() - cronStartedAt < 90000) return;
+  if (typeof worker.scheduled !== "function") return;
   cronRunning = true;
+  cronStartedAt = Date.now();
   try {
     const waitPromises = [];
     const ctx = {
@@ -147,8 +164,13 @@ async function runScheduledTick() {
         waitPromises.push(Promise.resolve(p));
       },
     };
-    await worker.scheduled({ scheduledTime: Date.now(), cron: "* * * * *" }, env, ctx);
-    if (waitPromises.length) await Promise.allSettled(waitPromises);
+    await Promise.race([
+      (async () => {
+        await worker.scheduled({ scheduledTime: Date.now(), cron: "* * * * *" }, env, ctx);
+        if (waitPromises.length) await Promise.allSettled(waitPromises);
+      })(),
+      new Promise((_, rej) => setTimeout(() => rej(new Error("Cron tick timeout (90s)")), 90000)),
+    ]);
   } catch (err) {
     console.error("[Cron Error]", err && err.message ? err.message : err);
   } finally {
@@ -219,11 +241,14 @@ server.listen(PORT, HOST, () => {
     "https://batman-store-os.onrender.com/health",
   ].filter((u) => u && u.startsWith("https://"))));
   if (keepUrls.length) {
-    setInterval(() => {
+    const pingMesh = () => {
       for (const ku of keepUrls) {
-        fetch(ku, { method: "GET", headers: { "user-agent": "StoreOS-KeepAlive/1.0" } }).catch(() => {});
+        fetch(ku, { method: "GET", headers: { "user-agent": "StoreOS-KeepAlive/1.0" }, signal: AbortSignal.timeout(10000) }).catch(() => {});
       }
-    }, 4 * 60 * 1000);
+    };
+    setTimeout(pingMesh, 45 * 1000);
+    setInterval(pingMesh, 4 * 60 * 1000);
+    console.log("[Store VPS] Keep-alive mesh active:", keepUrls.join(", "));
   }
 });
 

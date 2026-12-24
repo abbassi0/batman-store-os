@@ -64,19 +64,39 @@ async function tg(method, payload) {
     if (typeof payload.caption === "string") payload = Object.assign({}, payload, { caption: payload.caption.replace(/Batman Store|باتمان ستور/g, _sn) });
   }
   const apiBase = curBotApi();
-  const r = await fetch(apiBase + "/" + method, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  const j = await r.json();
+  const bodyStr = JSON.stringify(payload);
+  let r, j;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      r = await fetch(apiBase + "/" + method, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: bodyStr,
+        signal: AbortSignal.timeout(15000),
+      });
+      try { j = await r.json(); } catch (_) { j = { ok: false, error_code: r.status || 500, description: "non-json response" }; }
+      if (attempt === 0 && !r.ok && (r.status === 502 || r.status === 503 || r.status === 504)) {
+        await new Promise((res) => setTimeout(res, 400));
+        continue;
+      }
+      break;
+    } catch (e) {
+      if (attempt === 0) {
+        await new Promise((res) => setTimeout(res, 400));
+        continue;
+      }
+      return { ok: false, error_code: 0, description: String(e && e.message || e).slice(0, 120) };
+    }
+  }
   try { if (j && j.ok === false && j.error_code === 403 && payload && Number(payload.chat_id) > 0 && DEADKV && /bot was blocked|user is deactivated|bot can't initiate/i.test(String(j.description || ""))) await DEADKV.put("dead:" + payload.chat_id, String(Date.now())); } catch (e) { }
   if (j && j.ok === false && payload && payload.reply_markup && /style|button|reply markup/i.test(String(j.description || ""))) {
     // safety net: if Telegram ever rejects button styles, resend the same message without colors
-    const r2 = await fetch(apiBase + "/" + method, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Object.assign({}, payload, { reply_markup: stripStyles(payload.reply_markup) })) });
-    return r2.json();
+    try {
+      const r2 = await fetch(apiBase + "/" + method, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Object.assign({}, payload, { reply_markup: stripStyles(payload.reply_markup) })), signal: AbortSignal.timeout(15000) });
+      return await r2.json().catch(() => ({ ok: false }));
+    } catch (_) { return j; }
   }
-  return j;
+  return j || { ok: false };
 }
 function send(chatId, text, extra) {
   return tg("sendMessage", Object.assign({
@@ -136,6 +156,7 @@ async function jgetC(kv, key, dflt) {
   const e = _dc.get(key);
   if (e && now - e.t < DC_TTL_MS) return e.v;
   const v = await jget(kv, key, dflt);
+  if (_dc.size > 500) _dc.clear();
   _dc.set(key, { t: now, v: v });
   return v;
 }
@@ -1839,7 +1860,7 @@ function validateText(key, val) {
   return "";
 }
 function tx(key, vars) {
-  const d = TEXT_DEFS[key]; let t = d[3];
+  const d = TEXT_DEFS[key]; if (!d) return String(key || ""); let t = d[3];
   const o = TXO[key];
   if (typeof o === "string" && o.trim() && !validateText(key, o)) t = o; else t = adaptDefault(key, t);
   const res = t.replace(/\{([a-z_]+)\}/g, function (m, k) { return vars && vars[k] !== undefined ? String(vars[k]) : m; });
@@ -2921,6 +2942,7 @@ async function cpmCallback(kv, chatId, mid, uid, cbid, c, kind, id) {
 
 async function handleCallback(update, kv) {
   const cb = update.callback_query;
+  if (!cb || !cb.from || !cb.message || !cb.message.chat) { if (cb && cb.id) try { await answerCb(cb.id); } catch (e) { } return; }
   const uid = cb.from.id;
   const chatId = cb.message.chat.id;
   const mid = cb.message.message_id;
@@ -3984,7 +4006,7 @@ async function checkForceJoin(update, kv) {
       } catch (e) { missing.push(ch); }
     }
     const cb = update.callback_query;
-    const chatId = cb ? cb.message.chat.id : (update.message ? update.message.chat.id : null);
+    const chatId = (cb && cb.message && cb.message.chat) ? cb.message.chat.id : (update.message && update.message.chat ? update.message.chat.id : null);
     const ul = await langOf(from.id);
     const FJ_T = {
       ar: {
@@ -4062,7 +4084,7 @@ async function handleUpdate(update, kv) {
         const isNew0 = (await getUsers(kv)).indexOf(String(mu.id)) < 0;
         await trackUser(kv, mu.id);
         const invKb = { reply_markup: kb([[btn("🎁 Invite friends", "referrals", "success")]]) };
-        if (update.callback_query) { const cc = update.callback_query.message.chat.id; try { CBL.set(String(update.callback_query.id), await langOf(mu.id)); } catch (e) { } await answerCb(update.callback_query.id, "The store is under maintenance. We'll be back soon."); await send(cc, maintMsg(mleft)); return send(cc, MAINT_INVITE, invKb); }
+        if (update.callback_query && update.callback_query.message && update.callback_query.message.chat) { const cc = update.callback_query.message.chat.id; try { CBL.set(String(update.callback_query.id), await langOf(mu.id)); } catch (e) { } await answerCb(update.callback_query.id, "The store is under maintenance. We'll be back soon."); await send(cc, maintMsg(mleft)); return send(cc, MAINT_INVITE, invKb); }
         const mr = t0.match(/^\/start\s+ref_(\d+)\s*$/);
         if (isNew0 && mr && mr[1] !== String(mu.id)) { try { await recordRef(kv, mu.id, mr[1], update.message); } catch (e) { } }
         await send(update.message.chat.id, maintMsg(mleft));
@@ -6490,8 +6512,8 @@ async function solRateText(kv) {
   const c = await jget(kv, "sol:rate", null);
   if (c && Date.now() - c.at < 600000) return c.txt;
   let p = null;
-  try { const r2 = await fetch("https://api.coinbase.com/v2/prices/SOL-USD/spot"); const j2 = await r2.json(); p = j2 && j2.data && j2.data.amount ? Number(j2.data.amount) : null; } catch (e) { }
-  if (!p) { try { const r = await fetch("https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd", { headers: { "user-agent": "GeminiStore/1.0 (admin panel price check)", "accept": "application/json" } }); const j = await r.json(); p = j && j.solana && j.solana.usd ? Number(j.solana.usd) : null; } catch (e) { } }
+  try { const r2 = await fetch("https://api.coinbase.com/v2/prices/SOL-USD/spot", { signal: AbortSignal.timeout(5000) }); const j2 = await r2.json(); p = j2 && j2.data && j2.data.amount ? Number(j2.data.amount) : null; } catch (e) { }
+  if (!p) { try { const r = await fetch("https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd", { headers: { "user-agent": "GeminiStore/1.0 (admin panel price check)", "accept": "application/json" }, signal: AbortSignal.timeout(5000) }); const j = await r.json(); p = j && j.solana && j.solana.usd ? Number(j.solana.usd) : null; } catch (e) { } }
   const txt = p ? ("1 SOL = about $" + Number(p).toFixed(2)) : "check the current SOL/USD rate in your wallet first";
   if (p) await kv.put("sol:rate", JSON.stringify({ at: Date.now(), txt: txt }));
   return txt;
@@ -6500,8 +6522,8 @@ async function btcRateText(kv) {
   const c = await jget(kv, "btc:rate", null);
   if (c && Date.now() - c.at < 600000) return c.txt;
   let p = null;
-  try { const r2 = await fetch("https://api.coinbase.com/v2/prices/BTC-USD/spot"); const j2 = await r2.json(); p = j2 && j2.data && j2.data.amount ? Number(j2.data.amount) : null; } catch (e) { }
-  if (!p) { try { const r = await fetch("https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd", { headers: { "user-agent": "GeminiStore/1.0 (admin panel price check)", "accept": "application/json" } }); const j = await r.json(); p = j && j.bitcoin && j.bitcoin.usd ? Number(j.bitcoin.usd) : null; } catch (e) { } }
+  try { const r2 = await fetch("https://api.coinbase.com/v2/prices/BTC-USD/spot", { signal: AbortSignal.timeout(5000) }); const j2 = await r2.json(); p = j2 && j2.data && j2.data.amount ? Number(j2.data.amount) : null; } catch (e) { }
+  if (!p) { try { const r = await fetch("https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd", { headers: { "user-agent": "GeminiStore/1.0 (admin panel price check)", "accept": "application/json" }, signal: AbortSignal.timeout(5000) }); const j = await r.json(); p = j && j.bitcoin && j.bitcoin.usd ? Number(j.bitcoin.usd) : null; } catch (e) { } }
   const txt = p ? ("1 BTC = about $" + Math.round(p).toLocaleString("en-US")) : "check the current BTC/USD rate in your wallet first";
   if (p) await kv.put("btc:rate", JSON.stringify({ at: Date.now(), txt: txt }));
   return txt;
@@ -6510,8 +6532,8 @@ async function ethRateText(kv) {
   const c = await jget(kv, "eth:rate", null);
   if (c && Date.now() - c.at < 600000) return c.txt;
   let p = null;
-  try { const r2 = await fetch("https://api.coinbase.com/v2/prices/ETH-USD/spot"); const j2 = await r2.json(); p = j2 && j2.data && j2.data.amount ? Number(j2.data.amount) : null; } catch (e) { }
-  if (!p) { try { const r = await fetch("https://api.coingecko.com/api/v3/simple/price?ids=ethereum&vs_currencies=usd", { headers: { "user-agent": "GeminiStore/1.0 (admin panel price check)", "accept": "application/json" } }); const j = await r.json(); p = j && j.ethereum && j.ethereum.usd ? Number(j.ethereum.usd) : null; } catch (e) { } }
+  try { const r2 = await fetch("https://api.coinbase.com/v2/prices/ETH-USD/spot", { signal: AbortSignal.timeout(5000) }); const j2 = await r2.json(); p = j2 && j2.data && j2.data.amount ? Number(j2.data.amount) : null; } catch (e) { }
+  if (!p) { try { const r = await fetch("https://api.coingecko.com/api/v3/simple/price?ids=ethereum&vs_currencies=usd", { headers: { "user-agent": "GeminiStore/1.0 (admin panel price check)", "accept": "application/json" }, signal: AbortSignal.timeout(5000) }); const j = await r.json(); p = j && j.ethereum && j.ethereum.usd ? Number(j.ethereum.usd) : null; } catch (e) { } }
   const txt = p ? ("1 ETH = about $" + Math.round(p).toLocaleString("en-US")) : "check the current ETH/USD rate in your wallet first";
   if (p) await kv.put("eth:rate", JSON.stringify({ at: Date.now(), txt: txt }));
   return txt;
@@ -6520,8 +6542,8 @@ async function trxRateText(kv) {
   const c = await jget(kv, "trx:rate", null);
   if (c && Date.now() - c.at < 600000) return c.txt;
   let p = null;
-  try { const r2 = await fetch("https://api.coinbase.com/v2/prices/TRX-USD/spot"); const j2 = await r2.json(); p = j2 && j2.data && j2.data.amount ? Number(j2.data.amount) : null; } catch (e) { }
-  if (!p) { try { const r = await fetch("https://api.coingecko.com/api/v3/simple/price?ids=tron&vs_currencies=usd", { headers: { "user-agent": "GeminiStore/1.0 (admin panel price check)", "accept": "application/json" } }); const j = await r.json(); p = j && j.tron && j.tron.usd ? Number(j.tron.usd) : null; } catch (e) { } }
+  try { const r2 = await fetch("https://api.coinbase.com/v2/prices/TRX-USD/spot", { signal: AbortSignal.timeout(5000) }); const j2 = await r2.json(); p = j2 && j2.data && j2.data.amount ? Number(j2.data.amount) : null; } catch (e) { }
+  if (!p) { try { const r = await fetch("https://api.coingecko.com/api/v3/simple/price?ids=tron&vs_currencies=usd", { headers: { "user-agent": "GeminiStore/1.0 (admin panel price check)", "accept": "application/json" }, signal: AbortSignal.timeout(5000) }); const j = await r.json(); p = j && j.tron && j.tron.usd ? Number(j.tron.usd) : null; } catch (e) { } }
   const txt = p ? ("1 TRX = about $" + (Math.round(p * 1000) / 1000).toLocaleString("en-US")) : "check the current TRX/USD rate in your wallet first";
   if (p) await kv.put("trx:rate", JSON.stringify({ at: Date.now(), txt: txt }));
   return txt;
@@ -7484,14 +7506,14 @@ async function handleAdmin(request, env, url) {
     targets = targets.filter(function (x) { return !bset3.has(String(x)); });
     await prefetchLangs(kv, targets);
 
-    const trCache = globalThis.__BCTR || (globalThis.__BCTR = new Map());
+    const trCache = globalThis.__BCTR || (globalThis.__BCTR = new Map()); if (trCache.size > 500) trCache.clear();
     async function trAuto(src, tl) {
       if (!src || !tl) return src;
       const ck = tl + "|" + src;
       if (trCache.has(ck)) return trCache.get(ck);
       try {
         const u = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=" + encodeURIComponent(tl) + "&dt=t&q=" + encodeURIComponent(src);
-        const rr = await fetch(u);
+        const rr = await fetch(u, { signal: AbortSignal.timeout(8000) });
         if (rr.ok) {
           const jj = await rr.json();
           const out = Array.isArray(jj && jj[0]) ? jj[0].map(function (s) { return s && s[0] ? s[0] : ""; }).join("") : "";
@@ -7831,7 +7853,8 @@ async function handleAdmin(request, env, url) {
       if (net.indexOf("bep") >= 0 || net.indexOf("bsc") >= 0 || (/^0x[0-9a-fA-F]{64}$/.test(txid) && net.indexOf("eth") < 0)) {
         const r = await fetch("https://bsc-dataseed.binance.org", {
           method: "POST", headers: { "content-type": "application/json" },
-          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getTransactionReceipt", params: [txid] })
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getTransactionReceipt", params: [txid] }),
+          signal: AbortSignal.timeout(8000)
         });
         const j = await r.json();
         const rc = j && j.result;
@@ -7850,7 +7873,8 @@ async function handleAdmin(request, env, url) {
       if (net.indexOf("trx") >= 0 || net.indexOf("tron") >= 0) {
         const r = await fetch("https://api.trongrid.io/wallet/gettransactioninfobyid", {
           method: "POST", headers: { "content-type": "application/json" },
-          body: JSON.stringify({ value: txid })
+          body: JSON.stringify({ value: txid }),
+          signal: AbortSignal.timeout(8000)
         });
         const j = await r.json();
         if (!j || !j.id) return jsonRes({ ok: true, confirmed: false, summary: "❌ المعاملة غير موجودة على شبكة Tron" });
@@ -7860,7 +7884,8 @@ async function handleAdmin(request, env, url) {
       if (net.indexOf("sol") >= 0) {
         const r = await fetch("https://api.mainnet-beta.solana.com", {
           method: "POST", headers: { "content-type": "application/json" },
-          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getSignatureStatuses", params: [[txid], { searchTransactionHistory: true }] })
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getSignatureStatuses", params: [[txid], { searchTransactionHistory: true }] }),
+          signal: AbortSignal.timeout(8000)
         });
         const j = await r.json();
         const st = j && j.result && j.result.value && j.result.value[0];
@@ -7869,7 +7894,7 @@ async function handleAdmin(request, env, url) {
         return jsonRes({ ok: true, confirmed: okSt, summary: okSt ? "✅ مؤكدة على Solana (" + st.confirmationStatus + ")" : "❌ خطأ أو غير مؤكدة على Solana" });
       }
       if (net.indexOf("btc") >= 0 || net.indexOf("bit") >= 0) {
-        const r = await fetch("https://blockstream.info/api/tx/" + encodeURIComponent(txid));
+        const r = await fetch("https://blockstream.info/api/tx/" + encodeURIComponent(txid), { signal: AbortSignal.timeout(8000) });
         if (!r.ok) return jsonRes({ ok: true, confirmed: false, summary: "❌ المعاملة غير موجودة على شبكة Bitcoin" });
         const j = await r.json();
         const okSt = !!(j.status && j.status.confirmed);
@@ -8195,10 +8220,12 @@ const APP_VERSION_NAME = "12.5";
 // Values are stored as TEXT; binary values (the APK) are base64 (marker prefix "b64:").
 // expirationTtl is honored via the exp column (checked on read).
 const __KVC = new Map();
-const __KVONCE = new Map();
+const __SEEN_UPDATES = new Set();
 const __KVTTLS = { texts: 60000, config: 10000, statcfg: 30000, prods: 10000, catcache: 30000, feat: 30000 };
 function __KVTTL(k) { k = String(k); if (__KVTTLS[k]) return __KVTTLS[k]; if (/^(prod|stock|prc|hide):/.test(k)) return 10000; return 0; }
+function __kvcSet(k, row) { if (__KVC.size > 1500) __KVC.clear(); __KVC.set(k, { ts: Date.now(), row: row }); }
 function d1kv(db) {
+  const __KVONCE = new Map();
   const B64 = "b64:";
   function b64enc(buf) {
     const b = new Uint8Array(buf); let s = "";
@@ -8232,7 +8259,7 @@ function d1kv(db) {
       let rows = [];
       try { const st = db.prepare("SELECT key, value, exp FROM kv WHERE key IN (" + ph + ")"); const rs = await st.bind.apply(st, want).all(); rows = (rs && rs.results) || []; } catch (e) { return; }
       const got = {}; for (const row of rows) got[String(row.key)] = row;
-      for (const k of want) { const row = got[k] || null; const t = __KVTTL(k); if (t && row) __KVC.set(k, { ts: Date.now(), row: row }); else __KVONCE.set(k, row); }
+      for (const k of want) { const row = got[k] || null; const t = __KVTTL(k); if (t && row) __kvcSet(k, row); else __KVONCE.set(k, row); }
     },
     async __row(key) {
       await init();
@@ -8242,7 +8269,7 @@ function d1kv(db) {
       const __t = __KVTTL(key), __k = String(key);
       if (__KVONCE.has(__k)) { const __r = __KVONCE.get(__k); __KVONCE.delete(__k); if (!__r) return null; if (__r.exp && __r.exp < Date.now()) return null; return this.__dec(__r, type); }
       let row = null;
-      if (__t) { const __e = __KVC.get(__k); if (__e && (Date.now() - __e.ts) < __t) row = __e.row; else { row = await this.__row(key); if (row) __KVC.set(__k, { ts: Date.now(), row: row }); } }
+      if (__t) { const __e = __KVC.get(__k); if (__e && (Date.now() - __e.ts) < __t) row = __e.row; else { row = await this.__row(key); if (row) __kvcSet(__k, row); } }
       else row = await this.__row(key);
       if (!row) return null;
       if (row.exp && row.exp < Date.now()) return null;
@@ -8405,7 +8432,15 @@ export default {
         if (!foundBot) return new Response("ok");
         botStore = { token: foundBot.token, botId: foundBot.id, botName: foundBot.name || STORE_NAME };
       }
-      const update = await request.json();
+      let update;
+      try { update = await request.json(); } catch (e) { return new Response("bad json", { status: 400 }); }
+      if (!update || typeof update !== "object") return new Response("ok");
+      if (update.update_id !== undefined) {
+        const uk = (extraBotId || "p") + ":" + String(update.update_id);
+        if (__SEEN_UPDATES.has(uk)) return new Response("ok");
+        if (__SEEN_UPDATES.size > 2000) __SEEN_UPDATES.clear();
+        __SEEN_UPDATES.add(uk);
+      }
       const runUpdate = async function () {
         try {
           await handleUpdate(update, env.STORE_KV);

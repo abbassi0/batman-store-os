@@ -56,25 +56,45 @@ function createTursoD1(rawUrl, authToken) {
   // Aggressive RAM write-through cache for single-key kv reads (never caches balances/money writes stale!)
   const ramKv = new Map();
   const RAM_MAX = 4000;
-  const isVolatileKey = (k) => /^(bal:|topup:|manual:|state:|applogin|apfail|adminver)/.test(String(k));
+  const isVolatileKey = (k) => /^(bal:|topup:|manual:|state:|uinfo:|applogin|apfail|adminver)/.test(String(k));
 
   async function execPipeline(requests) {
-    const res = await fetch(pipelineUrl, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${authToken}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        requests: [...requests, { type: "close" }],
-      }),
-    });
-    if (!res.ok) {
-      const txt = await res.text().catch(() => "");
-      throw new Error(`Turso HTTP ${res.status}: ${txt.slice(0, 160)}`);
+    let lastErr = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const res = await fetch(pipelineUrl, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${authToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            requests: [...requests, { type: "close" }],
+          }),
+          signal: AbortSignal.timeout(12000),
+        });
+        if (!res.ok) {
+          const txt = await res.text().catch(() => "");
+          const err = new Error(`Turso HTTP ${res.status}: ${txt.slice(0, 160)}`);
+          if (attempt < 2 && (res.status === 429 || res.status >= 500)) {
+            lastErr = err;
+            await new Promise((r) => setTimeout(r, attempt === 0 ? 300 : 900));
+            continue;
+          }
+          throw err;
+        }
+        const data = await res.json();
+        return data.results || [];
+      } catch (e) {
+        lastErr = e;
+        if (attempt < 2) {
+          await new Promise((r) => setTimeout(r, attempt === 0 ? 300 : 900));
+          continue;
+        }
+        throw e;
+      }
     }
-    const data = await res.json();
-    return data.results || [];
+    throw lastErr || new Error("Turso pipeline failed");
   }
 
   function buildStmtPayload(sql, params) {
@@ -98,9 +118,12 @@ function createTursoD1(rawUrl, authToken) {
   function invalidateCacheForSql(sql, params) {
     const up = sql.trim().toUpperCase();
     if (up.startsWith("INSERT") || up.startsWith("UPDATE") || up.startsWith("DELETE")) {
-      if (params.length > 0 && typeof params[0] === "string" && /kv/i.test(sql)) {
+      if (!/kv/i.test(sql)) return;
+      if (/>=|LIKE|WHERE\s+KEY\s*=\s*\?2/i.test(sql)) {
+        ramKv.clear();
+      } else if (params.length > 0 && typeof params[0] === "string") {
         ramKv.delete(params[0]);
-      } else if (/kv/i.test(sql)) {
+      } else {
         ramKv.clear();
       }
     }
