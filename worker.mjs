@@ -190,8 +190,11 @@ function esc(s) {
 }
 function usd(cents) { return "$" + (cents / 100).toFixed(2); }
 function parseUsd(s) {
-  const m = String(s || "").replace(/[^0-9.]/g, "");
-  const v = parseFloat(m);
+  const raw = String(s || "").trim();
+  if (!raw || /[-eE+]/.test(raw)) return null;
+  const cleaned = raw.replace(/[$,\s]/g, "");
+  if (!/^\d+(?:\.\d{1,2})?$/.test(cleaned)) return null;
+  const v = Number(cleaned);
   if (!isFinite(v) || v <= 0 || v > 10000) return null;
   return Math.round(v * 100);
 }
@@ -418,8 +421,16 @@ async function discPrice(kv, uid, p) {
     }
     if (f.coupon) {
       const a = await jget(kv, "cpnact:" + uid, null);
-      if (a && a.pct > best) { best = a.pct; code = a.code; deal = false; }
+      if (a && a.code) {
+        const cLive = await jget(kv, "cpn:" + a.code, null);
+        const alreadyUsed = await kv.get("cpnu:" + a.code + ":" + uid);
+        if (cLive && !cLive.off && (!cLive.exp || cLive.exp >= Date.now()) && (!cLive.max || (cLive.used || 0) < cLive.max) && !alreadyUsed) {
+          const cpct = Math.min(95, Math.max(0, Number(cLive.pct) || 0));
+          if (cpct > best) { best = cpct; code = a.code; deal = false; }
+        }
+      }
     }
+    best = Math.min(95, Math.max(0, Number(best) || 0));
     if (best > 0) { out.pct = best; out.code = code; out.deal = deal; out.cents = Math.max(1, Math.round(p.price_cents * (100 - best) / 100)); }
   } catch (e) { }
   return out;
@@ -3905,11 +3916,12 @@ async function handleMessage(update, kv) {
           (phId ? "🧾 Reference: screenshot attached" + (refTxt ? "\n📝 Note: <code>" + esc(refTxt.slice(0, 200)) + "</code>" : "") : "🧾 Reference (Order ID / TxID): <code>" + esc(text) + "</code>");
         const __fb = await fbBonusCents(kv, { uid: uid, amount_cents: st.amount_cents }, tid);
         const alertKb = { reply_markup: kb(__fb > 0 ? [[btn("✅ Approve with double (+" + usd(__fb) + ")", "approved:" + tid)], [btn("✅ Approve without double", "approve:" + tid)], [btn("❌ Reject", "reject:" + tid)]] : [[btn("✅ Approve", "approve:" + tid), btn("❌ Reject", "reject:" + tid)]]) };
+        const alertKbNt = Object.assign({ _nt: 1 }, alertKb);
         if (phId) {
-          const pr = await tg("sendPhoto", Object.assign({ chat_id: adminId, photo: phId, caption: alertTxt, parse_mode: "HTML" }, alertKb));
-          if (!pr || pr.ok === false) await send(adminId, alertTxt + "\n⚠️ The screenshot could not be forwarded; ask the buyer to resend it.", alertKb);
+          const pr = await tg("sendPhoto", Object.assign({ chat_id: adminId, photo: phId, caption: alertTxt, parse_mode: "HTML" }, alertKbNt));
+          if (!pr || pr.ok === false) await send(adminId, alertTxt + "\n⚠️ The screenshot could not be forwarded; ask the buyer to resend it.", alertKbNt);
         } else {
-          await send(adminId, alertTxt, alertKb);
+          await send(adminId, alertTxt, alertKbNt);
         }
       }
       return;
@@ -3949,7 +3961,7 @@ async function handleMessage(update, kv) {
       const adminId = await getAdmin(kv);
       const name = msg.from.first_name || "";
       const uname = msg.from.username ? "@" + msg.from.username : "no username";
-      for (const adminId2 of await getAdminIds(kv)) await send(adminId2, "🆘 <b>" + (st.order ? "ORDER PROBLEM" : "Support message") + "</b>\nFrom: " + esc(name) + " (" + uname + ", id " + uid + ")\n\n" + esc(text));
+      for (const adminId2 of await getAdminIds(kv)) await send(adminId2, "🆘 <b>" + (st.order ? "ORDER PROBLEM" : "Support message") + "</b>\nFrom: " + esc(name) + " (" + uname + ", id " + uid + ")\n\n" + esc(text), { _nt: 1 });
       return send(chatId, tx("support.received"), { reply_markup: await mmk(kv) });
     }
     if (st.step === "addp_name" && admin) {
@@ -4270,7 +4282,7 @@ async function handleSeed(request, kv) {
 }
 
 function jsonRes(obj, status) {
-  return new Response(JSON.stringify(obj), { status: status || 200, headers: { "content-type": "application/json", "cache-control": "no-store" } });
+  return new Response(JSON.stringify(obj), { status: status || 200, headers: { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" } });
 }
 
 // Validate Telegram WebApp initData (HMAC chain with the bot token) and return the user object.
@@ -6707,22 +6719,30 @@ async function handleAdmin(request, env, url) {
   }
   const path0 = url.pathname;
   // Admin API: Telegram initData from the bot's /panel button ONLY. No password or cookie login.
-  // App login: accepts fixed passcode ("mamamia" by default) OR one-time /applogin code (30 days session).
+  // App login: accepts APP_PASSCODE env / cfg.app_pass (hashed) OR one-time /applogin code (30 days session).
   if (url.pathname === "/admin/api/applogin" && request.method === "POST") {
     let b0; try { b0 = await request.json(); } catch (e) { b0 = {}; }
     const code0 = String((b0 && b0.code) || "").trim().toLowerCase();
     const rec0 = await jget(kv, "apfail", { fails: 0, lock_until: 0 });
     if (rec0.lock_until && Date.now() < rec0.lock_until) return jsonRes({ ok: false, error: "locked" }, 429);
     const cfg0 = await getConfig(kv);
-    const fixedPass = String((cfg0 && cfg0.app_pass) || "mamamia").trim().toLowerCase();
+    const envPass = String((typeof process !== "undefined" && process.env && process.env.APP_PASSCODE) || "").trim().toLowerCase();
+    const cfgPass = String((cfg0 && cfg0.app_pass) || "").trim().toLowerCase();
+    const expectedHash = envPass ? await sha256hex(envPass) : (cfgPass ? await sha256hex(cfgPass) : "2ab5f3e7b2fc07fd3ea3be3f295446ecfb90ab9e1f920cdf62124a1736f215b6");
     const stored0 = await kv.get("applogin");
     const adm0 = await getAdmin(kv);
-    const matchFixed = !!(code0 && fixedPass && constEq(await sha256hex(code0), await sha256hex(fixedPass)));
-    const matchTemp = !!(code0 && stored0 && constEq(await sha256hex(code0), stored0));
+    const codeHash = code0 ? await sha256hex(code0) : "";
+    const matchFixed = !!(codeHash && expectedHash && constEq(codeHash, expectedHash));
+    const matchTemp = !!(codeHash && stored0 && constEq(codeHash, stored0));
     if (!adm0 || (!matchFixed && !matchTemp)) {
       rec0.fails = (rec0.fails || 0) + 1;
-      if (rec0.fails >= 5) { rec0.fails = 0; rec0.lock_until = Date.now() + 15 * 60000; }
+      const lockedNow = rec0.fails >= 5;
+      if (lockedNow) { rec0.fails = 0; rec0.lock_until = Date.now() + 15 * 60000; }
       await kv.put("apfail", JSON.stringify(rec0));
+      if (adm0 && (lockedNow || rec0.fails === 3)) {
+        const ip0 = request.headers.get("x-forwarded-for") || "unknown";
+        try { await sendAdmins(kv, "🚨 <b>Security Alert (" + esc(STORE_NAME) + ")</b>\nFailed admin app login attempt" + (lockedNow ? " (LOCKED 15 min)" : " (#3)") + "\nIP: <code>" + esc(String(ip0).slice(0, 60)) + "</code>"); } catch (e) { }
+      }
       return jsonRes({ ok: false, error: "bad_code" }, 401);
     }
     if (matchTemp) await kv.delete("applogin");
@@ -6731,6 +6751,10 @@ async function handleAdmin(request, env, url) {
     const tok = [...tb].map(function (x) { return x.toString(16).padStart(2, "0"); }).join("");
     await kv.put("apptok:" + (await sha256hex(tok)), JSON.stringify({ admin: String(adm0), exp: Date.now() + 30 * 86400000 }), { expirationTtl: 30 * 86400 });
     await logEvent(kv, "App signed in (new session)");
+    try {
+      const ip1 = request.headers.get("x-forwarded-for") || "unknown";
+      await sendAdmins(kv, "🔐 <b>New Admin Login (" + esc(STORE_NAME) + ")</b>\nIP: <code>" + esc(String(ip1).slice(0, 60)) + "</code>\nIf this wasn't you, send /applogout immediately!");
+    } catch (e) { }
     return jsonRes({ ok: true, token: tok });
   }
   let authed = false;
@@ -8470,7 +8494,8 @@ export default {
       const abin = Uint8Array.from(atob(ab64), function (ch) { return ch.charCodeAt(0); });
       return new Response(abin, { headers: { "content-type": "image/png", "cache-control": "public, max-age=31536000, immutable" } });
     }
-    if (url.pathname === "/seed/" + WEBHOOK_SECRET) {
+    const __secValid = !!(WEBHOOK_SECRET && WEBHOOK_SECRET !== "[REDACTED]" && WEBHOOK_SECRET.length >= 16);
+    if (__secValid && url.pathname === "/seed/" + WEBHOOK_SECRET) {
       try {
         return await handleSeed(request, env.STORE_KV);
       } catch (e) {
@@ -8502,9 +8527,9 @@ export default {
     if (url.pathname === "/app" || url.pathname === "/app/") {
       return new Response('<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><script src="https://telegram.org/js/telegram-web-app.js"></script><body style="font-family:sans-serif;text-align:center;padding:40px;color:#555">Opening Products...<script>var t=window.Telegram&&window.Telegram.WebApp;if(t){t.openTelegramLink("https://t.me/" + ' + JSON.stringify(BOT_USERNAME) + ' + "?start=catalog");setTimeout(function(){t.close();},300);}</script>', { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
     }
-    if (request.method === "POST" && url.pathname === "/import-d1/" + WEBHOOK_SECRET) {
-      const hdrI = request.headers.get("x-telegram-bot-api-secret-token");
-      if (hdrI !== WEBHOOK_SECRET) return new Response("forbidden", { status: 403 });
+    if (request.method === "POST" && __secValid && url.pathname === "/import-d1/" + WEBHOOK_SECRET) {
+      const hdrI = String(request.headers.get("x-telegram-bot-api-secret-token") || "");
+      if (!constEq(hdrI, WEBHOOK_SECRET)) return new Response("forbidden", { status: 403 });
       try {
         const payload = await request.json();
         const items = payload.items || [];
@@ -8518,9 +8543,9 @@ export default {
         return jsonRes({ ok: true, imported: n });
       } catch (e) { return new Response("import error: " + String(e && e.message || e).slice(0, 120), { status: 500 }); }
     }
-    if (request.method === "POST" && (url.pathname === "/webhook/" + WEBHOOK_SECRET || url.pathname.startsWith("/webhook/" + WEBHOOK_SECRET + "/"))) {
-      const hdr = request.headers.get("x-telegram-bot-api-secret-token");
-      if (hdr !== WEBHOOK_SECRET) return new Response("forbidden", { status: 403 });
+    if (request.method === "POST" && __secValid && (url.pathname === "/webhook/" + WEBHOOK_SECRET || url.pathname.startsWith("/webhook/" + WEBHOOK_SECRET + "/"))) {
+      const hdr = String(request.headers.get("x-telegram-bot-api-secret-token") || "");
+      if (!constEq(hdr, WEBHOOK_SECRET)) return new Response("forbidden", { status: 403 });
       const extraBotId = url.pathname === "/webhook/" + WEBHOOK_SECRET ? "" : url.pathname.slice(("/webhook/" + WEBHOOK_SECRET + "/").length).replace(/[^A-Za-z0-9_-]/g, "");
       let botStore = null;
       if (extraBotId) {
