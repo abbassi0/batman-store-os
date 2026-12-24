@@ -56,7 +56,7 @@ function createTursoD1(rawUrl, authToken) {
   // Aggressive RAM write-through cache for single-key kv reads (never caches balances/money writes stale!)
   const ramKv = new Map();
   const RAM_MAX = 4000;
-  const isVolatileKey = (k) => /^(bal:|topup:|manual:|state:|uinfo:|applogin|apfail|adminver)/.test(String(k));
+  const isVolatileKey = (k) => /^(bal:|stock:|topup:|manual:|state:|uinfo:|applogin|apfail|adminver)/.test(String(k));
 
   async function execPipeline(requests) {
     let lastErr = null;

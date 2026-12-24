@@ -14,6 +14,41 @@ const ADMIN_URL = process.env.ADMIN_URL || ((process.env.PUBLIC_URL || "").repla
 
 let API = "https://api.telegram.org/bot" + BOT_TOKEN;
 const botTokenCtx = new AsyncLocalStorage();
+const reqCtx = new AsyncLocalStorage();
+const __LOCKS = new Map();
+async function withLock(key, fn) {
+  const k = String(key);
+  const prev = __LOCKS.get(k) || Promise.resolve();
+  let release;
+  const cur = new Promise((r) => { release = r; });
+  const tail = prev.then(() => cur, () => cur);
+  __LOCKS.set(k, tail);
+  await prev.catch(() => {});
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (__LOCKS.get(k) === tail) __LOCKS.delete(k);
+  }
+}
+const __RL = new Map();
+function isRateLimited(uid) {
+  if (!uid) return false;
+  const k = String(uid);
+  const now = Date.now();
+  let e = __RL.get(k);
+  if (!e || now - e.t > 10000) {
+    if (__RL.size > 3000) __RL.clear();
+    __RL.set(k, { t: now, n: 1 });
+    return false;
+  }
+  e.n++;
+  return e.n > 18;
+}
+function curActorUid() {
+  const s = reqCtx.getStore();
+  return (s && s.uid) ? s.uid : ACTOR_UID;
+}
 function curBotToken() {
   const s = botTokenCtx.getStore();
   return (s && s.token) ? s.token : BOT_TOKEN;
@@ -63,6 +98,12 @@ async function tg(method, payload) {
     if (typeof payload.text === "string") payload = Object.assign({}, payload, { text: payload.text.replace(/Batman Store|باتمان ستور/g, _sn) });
     if (typeof payload.caption === "string") payload = Object.assign({}, payload, { caption: payload.caption.replace(/Batman Store|باتمان ستور/g, _sn) });
   }
+  if (payload && typeof payload.text === "string" && payload.text.length > 4090) {
+    payload = Object.assign({}, payload, { text: payload.text.slice(0, 4050) + "\n..." });
+  }
+  if (payload && typeof payload.caption === "string" && payload.caption.length > 1020) {
+    payload = Object.assign({}, payload, { caption: payload.caption.slice(0, 990) + "..." });
+  }
   const apiBase = curBotApi();
   const bodyStr = JSON.stringify(payload);
   let r, j;
@@ -75,6 +116,11 @@ async function tg(method, payload) {
         signal: AbortSignal.timeout(15000),
       });
       try { j = await r.json(); } catch (_) { j = { ok: false, error_code: r.status || 500, description: "non-json response" }; }
+      if (attempt === 0 && j && j.error_code === 429) {
+        const ra = Math.min(5, Math.max(1, Number(j.parameters && j.parameters.retry_after) || 1));
+        await new Promise((res) => setTimeout(res, ra * 1000));
+        continue;
+      }
       if (attempt === 0 && !r.ok && (r.status === 502 || r.status === 503 || r.status === 504)) {
         await new Promise((res) => setTimeout(res, 400));
         continue;
@@ -89,6 +135,15 @@ async function tg(method, payload) {
     }
   }
   try { if (j && j.ok === false && j.error_code === 403 && payload && Number(payload.chat_id) > 0 && DEADKV && /bot was blocked|user is deactivated|bot can't initiate/i.test(String(j.description || ""))) await DEADKV.put("dead:" + payload.chat_id, String(Date.now())); } catch (e) { }
+  if (j && j.ok === false && payload && /can't parse entities/i.test(String(j.description || ""))) {
+    // safety net: if custom HTML ever has an unclosed tag, strip parse_mode so customer still gets the message!
+    try {
+      const plainP = Object.assign({}, payload);
+      delete plainP.parse_mode;
+      const rHtml = await fetch(apiBase + "/" + method, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(plainP), signal: AbortSignal.timeout(15000) });
+      return await rHtml.json().catch(() => ({ ok: false }));
+    } catch (_) { return j; }
+  }
   if (j && j.ok === false && payload && payload.reply_markup && /style|button|reply markup/i.test(String(j.description || ""))) {
     // safety net: if Telegram ever rejects button styles, resend the same message without colors
     try {
@@ -810,7 +865,8 @@ function gbCfg(cfg) {
 }
 function gbMenuBtnLabel() {
   try {
-    const lc = ACTOR_UID ? LANGC.get(String(ACTOR_UID)) : null;
+    const au = curActorUid();
+    const lc = au ? LANGC.get(String(au)) : null;
     return GB_LABELS[(lc && lc.l) || "en"] || GB_LABELS.en;
   } catch (e) { return GB_LABELS.en; }
 }
@@ -1416,7 +1472,8 @@ async function sendProduct(kv, chatId, pid, mid) {
   if (p.image) extra.link_preview_options = { url: p.image, prefer_large_media: true };
   return editOrSend(chatId, mid, txt2, extra);
 }
-async function buy(kv, uid, chatId, pid, cbId, from) {
+async function buy(kv, uid, chatId, pid, cbId, from) { return withLock("stock:" + String(pid), () => buyInner(kv, uid, chatId, pid, cbId, from)); }
+async function buyInner(kv, uid, chatId, pid, cbId, from) {
   const p = await jget(kv, "prod:" + pid, null);
   if (p) p.id = pid;
   const dpx = p ? await discPrice(kv, uid, p) : null;
@@ -1516,7 +1573,8 @@ async function bundleAdd(kv, uid, chatId, pid, cbId, mid) {
   await answerCb(cbId, "Bundle ready ✅");
   return bundleSummary(kv, chatId, [it0, it], bc.pct, null);
 }
-async function bundlePay(kv, uid, chatId, cbId, from) {
+async function bundlePay(kv, uid, chatId, cbId, from) { return withLock("stock:bundle", () => bundlePayInner(kv, uid, chatId, cbId, from)); }
+async function bundlePayInner(kv, uid, chatId, cbId, from) {
   const bc = bundleCfg(await getFeat(kv));
   if (!bc.on) { await answerCb(cbId, "Bundle offer is not active"); return; }
   const cur = await jget(kv, "bundle:" + uid, []);
@@ -2002,6 +2060,41 @@ const AUDIT_L = {
   ]
 };
 Object.keys(AUDIT_S).forEach(function (l) { if (I18N[l] && I18N[l].S) Object.assign(I18N[l].S, AUDIT_S[l]); });
+const BUY_TOAST_L = {
+  ar: [
+    ["Product no longer available", "المنتج لم يعد متوفراً", "w"],
+    ["Out of stock", "نفد المخزون", "w"],
+    ["Purchases unlock at $5", "يُفتح الشراء عند رصيد $5", "w"],
+    ["Insufficient balance", "الرصيد غير كافٍ", "w"],
+    ["Success ✅", "تم بنجاح ✅", "w"],
+    ["Order received ✅", "تم استلام الطلب ✅", "w"]
+  ],
+  fr: [
+    ["Product no longer available", "Produit plus disponible", "w"],
+    ["Out of stock", "Rupture de stock", "w"],
+    ["Purchases unlock at $5", "Achats débloqués à 5$", "w"],
+    ["Insufficient balance", "Solde insuffisant", "w"],
+    ["Success ✅", "Succès ✅", "w"],
+    ["Order received ✅", "Commande reçue ✅", "w"]
+  ],
+  ru: [
+    ["Product no longer available", "Товар больше недоступен", "w"],
+    ["Out of stock", "Нет в наличии", "w"],
+    ["Purchases unlock at $5", "Покупки открываются от $5", "w"],
+    ["Insufficient balance", "Недостаточно средств", "w"],
+    ["Success ✅", "Успешно ✅", "w"],
+    ["Order received ✅", "Заказ принят ✅", "w"]
+  ],
+  hi: [
+    ["Product no longer available", "उत्पाद अब उपलब्ध नहीं है", "w"],
+    ["Out of stock", "स्टॉक समाप्त", "w"],
+    ["Purchases unlock at $5", "$5 बैलेंस पर खरीदारी खुलती है", "w"],
+    ["Insufficient balance", "बैलेंस अपर्याप्त है", "w"],
+    ["Success ✅", "सफल ✅", "w"],
+    ["Order received ✅", "ऑर्डर प्राप्त हुआ ✅", "w"]
+  ]
+};
+Object.keys(BUY_TOAST_L).forEach(function (l) { if (I18N[l] && Array.isArray(I18N[l].L)) BUY_TOAST_L[l].forEach(function (r) { I18N[l].L.push(r); }); });
 Object.keys(AUDIT_L).forEach(function (l) { if (I18N[l] && Array.isArray(I18N[l].L)) AUDIT_L[l].forEach(function (r) { I18N[l].L.push(r); }); });
 function topupBotName() { return String(TOPUP_BOT || "").replace(/^@/, "").trim(); }
 async function tpAllowed(kv, which) {
@@ -2741,7 +2834,8 @@ async function sendPackPage(kv, chatId, mid, kid) {
   rows.push([btn("⬅️ " + tx("menu.packs"), "packs")], [btn(tx("btn.main_menu"), "menu")]);
   return editOrSend(chatId, mid, t, { reply_markup: kb(rows) });
 }
-async function buyPack(kv, uid, chatId, kid, cbId, from) {
+async function buyPack(kv, uid, chatId, kid, cbId, from) { return withLock("stock:pack", () => buyPackInner(kv, uid, chatId, kid, cbId, from)); }
+async function buyPackInner(kv, uid, chatId, kid, cbId, from) {
   await loadPM(kv);
   const k = (PM.packs || []).filter(function (x) { return x.id === kid; })[0];
   if (!k) { await answerCb(cbId, tx("pack.gone")); return; }
@@ -3255,6 +3349,7 @@ async function handleCallback(update, kv) {
   if (data.startsWith("approve:") || data.startsWith("approved:") || data.startsWith("reject:")) {
     if (!(await isAdmin(kv, uid))) return answerCb(cb.id, "You are not the admin");
     const tid = data.split(":")[1];
+    return withLock("tu:" + tid, async () => {
     const t = await jget(kv, "topup:" + tid, null);
     if (!t || t.status !== "pending") return answerCb(cb.id, "This request was already handled");
     if (data.startsWith("approve:") || data.startsWith("approved:")) {
@@ -3279,7 +3374,7 @@ async function handleCallback(update, kv) {
       await send(chatId, "❌ Rejected request #" + tid + (nlOf(t) ? " · " + esc(nlOf(t)) : ""));
       await send(t.uid, tx("topup.rejected", { tid: tid, method: esc(nlOf(t) || "-") }));
     }
-    return;
+    });
   }
   return answerCb(cb.id);
 }
@@ -7219,6 +7314,7 @@ async function handleAdmin(request, env, url) {
     return jsonRes({ ok: true });
   }
   if (path === "/admin/api/topup") {
+    return withLock("tu:" + String(body.tid || ""), async () => {
     if ((body.action === "approve" || body.action === "approve2") && !(await claimTopup(env.STORE_DB, kv, String(body.tid || "")))) return jsonRes({ ok: false, error: "handled" }, 400);
     const t = await jget(kv, "topup:" + String(body.tid || ""), null);
     if (!t || (t.status !== "pending" && t.status !== "processing")) return jsonRes({ ok: false, error: "handled" }, 400);
@@ -7239,6 +7335,7 @@ async function handleAdmin(request, env, url) {
       await withUserBot(kv, t.uid, function () { return send(t.uid, tx("topup.rejected", { tid: String(body.tid), method: esc(nlOf(t) || "-") })); });
     }
     return jsonRes({ ok: true });
+    });
   }
   if (path === "/admin/api/wd") {
     const wid = parseInt(body.id, 10);
@@ -8222,7 +8319,7 @@ const APP_VERSION_NAME = "12.5";
 const __KVC = new Map();
 const __SEEN_UPDATES = new Set();
 const __KVTTLS = { texts: 60000, config: 10000, statcfg: 30000, prods: 10000, catcache: 30000, feat: 30000 };
-function __KVTTL(k) { k = String(k); if (__KVTTLS[k]) return __KVTTLS[k]; if (/^(prod|stock|prc|hide):/.test(k)) return 10000; return 0; }
+function __KVTTL(k) { k = String(k); if (__KVTTLS[k]) return __KVTTLS[k]; if (/^(prod|prc|hide):/.test(k)) return 10000; return 0; }
 function __kvcSet(k, row) { if (__KVC.size > 1500) __KVC.clear(); __KVC.set(k, { ts: Date.now(), row: row }); }
 function d1kv(db) {
   const __KVONCE = new Map();
@@ -8441,7 +8538,13 @@ export default {
         if (__SEEN_UPDATES.size > 2000) __SEEN_UPDATES.clear();
         __SEEN_UPDATES.add(uk);
       }
+      const updUid = (update.callback_query && update.callback_query.from && update.callback_query.from.id) || (update.message && update.message.from && update.message.from.id) || null;
+      if (updUid && isRateLimited(updUid)) {
+        const admNow = await getAdminIds(env.STORE_KV).catch(() => []);
+        if (admNow.indexOf(String(updUid)) < 0) return new Response("ok");
+      }
       const runUpdate = async function () {
+        const execCore = async function () {
         try {
           await handleUpdate(update, env.STORE_KV);
           await maybeAutoApprove(env.STORE_KV);
@@ -8455,6 +8558,10 @@ export default {
           } catch (e3) { }
           // swallow: always ack Telegram so it does not retry-storm
         }
+        };
+        const runScoped = () => reqCtx.run({ uid: updUid }, execCore);
+        if (updUid) return withLock("u:" + String(updUid), runScoped);
+        return runScoped();
       };
       if (botStore) await botTokenCtx.run(botStore, runUpdate);
       else await runUpdate();
@@ -8467,7 +8574,10 @@ export default {
         if (ids.length) { const st0 = await jget(env.STORE_KV, "stock:" + ids[0], []); sampleStock = st0.length; }
         const adm = await env.STORE_KV.get("admin");
         const cc = await env.STORE_KV.get("catcache");
-        return jsonRes({ ok: true, products: ids.length, sample_stock: sampleStock, admin_set: !!adm, catcache: !!cc, app_vc: APP_VERSION_CODE, ts: Date.now() });
+        const le = await jget(env.STORE_KV, "dbg:last_err", null);
+        const memMb = typeof process !== "undefined" && process.memoryUsage ? Math.round(process.memoryUsage().rss / 1048576) : 0;
+        const upSec = typeof process !== "undefined" && process.uptime ? Math.round(process.uptime()) : 0;
+        return jsonRes({ ok: true, products: ids.length, sample_stock: sampleStock, admin_set: !!adm, catcache: !!cc, app_vc: APP_VERSION_CODE, uptime_s: upSec, mem_mb: memMb, last_err: le ? le.msg : null, ts: Date.now() });
       } catch (e) { return jsonRes({ ok: false, error: String(e && e.message || e).slice(0, 80) }, 500); }
     }
     if (url.pathname === "/") return new Response(STORE_NAME + " bot is running");
